@@ -410,29 +410,34 @@
 
             // Port polling — only when running with no port detected yet
             // (activeApp is null here if the refresh above failed with nothing cached)
-            if (activeApp && activeApp.status === 'running' && !activeApp.port) {
-                let _polls = 0;
-                const timer = setInterval(async () => {
-                    _polls++;
-                    if (activeAppId !== id || _polls >= 60) { clearInterval(timer); if (_portPollTimer === timer) _portPollTimer = null; return; }
-                    try {
-                        const r = await fetch(`${API}/apps`);
-                        if (!r.ok) return;
-                        const apps = await r.json();
-                        const updated = apps.find(a => a.id === id);
-                        if (updated && activeAppId === id) {
-                            activeApp = updated;
-                            _updateNetworkCard(activeApp);
-                            const portInp = document.getElementById('setting-port');
-                            if (portInp && document.activeElement !== portInp && !isSettingsDirty()) {
-                                portInp.value = _formatAppPorts(activeApp);
-                            }
-                            if (activeApp.port) { clearInterval(timer); if (_portPollTimer === timer) _portPollTimer = null; }
+            if (activeApp && activeApp.status === 'running' && !activeApp.port) _pollForPort(id);
+        }
+
+        // Every 2 s for up to 2 minutes, until the app has a port (port
+        // detection runs on the server once it has started): the network card
+        // and the port field follow it.
+        function _pollForPort(appId) {
+            if (_portPollTimer) { clearInterval(_portPollTimer); _portPollTimer = null; }
+            let polls = 0;
+            const timer = setInterval(async () => {
+                polls++;
+                if (activeAppId !== appId || polls >= 60) { clearInterval(timer); if (_portPollTimer === timer) _portPollTimer = null; return; }
+                try {
+                    const r = await fetch(`${API}/apps`);
+                    if (!r.ok) return;
+                    const updated = (await r.json()).find(a => a.id === appId);
+                    if (updated && activeAppId === appId) {
+                        activeApp = updated;
+                        _updateNetworkCard(activeApp);
+                        const portInp = document.getElementById('setting-port');
+                        if (portInp && document.activeElement !== portInp && !isSettingsDirty()) {
+                            portInp.value = _formatAppPorts(activeApp);
                         }
-                    } catch (e) { }
-                }, 2000);
-                _portPollTimer = timer;
-            }
+                        if (activeApp.port) { clearInterval(timer); if (_portPollTimer === timer) _portPollTimer = null; }
+                    }
+                } catch (e) { }
+            }, 2000);
+            _portPollTimer = timer;
         }
 
         // Back to "no application selected": after deleting the open app, or
@@ -550,6 +555,9 @@
         // ── Control App ──────────────────────────────────────────────────────────
         async function controlApp(action) {
             const targetAppId = activeAppId;
+            // A restart is done when the app has started again, not while it
+            // still runs as before (a rolling restart never leaves "running").
+            const startedBefore = activeApp?.last_start_time || null;
             const btn = document.getElementById(`btn-${action}`);
             const originalContent = btn ? btn.innerHTML : '';
 
@@ -628,7 +636,9 @@
                     activeApp = updated;
                     _renderDashboard(activeApp);
 
-                    const settled = updated.status === expectedFinal || updated.status === 'error'
+                    const reached = updated.status === expectedFinal
+                        && (action !== 'restart' || (updated.last_start_time || null) !== startedBefore);
+                    const settled = reached || updated.status === 'error'
                         || (action !== 'stop' && appStatus(updated) === 'crashed');
                     if (settled) {
                         clearInterval(pollTimer);
@@ -639,29 +649,8 @@
                             updated.status === 'error' || appStatus(updated) === 'crashed' ? 'error' : 'success', 1500
                         );
                         // Also kick off port-detection poll on start/restart
-                        if ((action === 'start' || action === 'restart') && updated.status === 'running') {
-                            if (_portPollTimer) { clearInterval(_portPollTimer); _portPollTimer = null; }
-                            let _pp = 0;
-                            const pTimer = setInterval(async () => {
-                                _pp++;
-                                if (activeAppId !== targetAppId || _pp >= 60) { clearInterval(pTimer); if (_portPollTimer === pTimer) _portPollTimer = null; return; }
-                                try {
-                                    const pr = await fetch(`${API}/apps`);
-                                    if (!pr.ok) return;
-                                    const papps = await pr.json();
-                                    const pu = papps.find(a => a.id === targetAppId);
-                                    if (pu && activeAppId === targetAppId) {
-                                        activeApp = pu;
-                                        _updateNetworkCard(activeApp);
-                                        const portInp = document.getElementById('setting-port');
-                                        if (portInp && document.activeElement !== portInp && !isSettingsDirty()) {
-                                            portInp.value = _formatAppPorts(activeApp);
-                                        }
-                                        if (activeApp.port) { clearInterval(pTimer); if (_portPollTimer === pTimer) _portPollTimer = null; }
-                                    }
-                                } catch (e) { }
-                            }, 2000);
-                            _portPollTimer = pTimer;
+                        if ((action === 'start' || action === 'restart') && updated.status === 'running' && !updated.port) {
+                            _pollForPort(targetAppId);
                         }
                     }
                 } catch (e) { }

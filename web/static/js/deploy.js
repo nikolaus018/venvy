@@ -20,15 +20,31 @@
             renderDeploy(r.data, opts);
             stopDeployPolling();
             if (r.data.state.running && currentTab === 'deploy') {
-                _depPoll = setInterval(async () => {
+                let inflight = false;
+                const timer = setInterval(async () => {
                     if (_depApp !== activeAppId || currentTab !== 'deploy') { stopDeployPolling(); return; }
-                    const p = await apiJson('GET', `/apps/${_depApp}/deploy`);
-                    if (!p.ok) return;
-                    _depData = p.data;
-                    renderDeployRun(p.data);
-                    if (!p.data.state.running) { stopDeployPolling(); renderDeploy(p.data, { keepForm: true }); loadApps(); }
+                    if (inflight) return;           // a slow answer must not stack requests up
+                    inflight = true;
+                    try {
+                        const p = await apiJson('GET', `/apps/${_depApp}/deploy`);
+                        if (!p.ok || _depPoll !== timer) return;
+                        _depData = p.data;
+                        renderDeployRun(p.data);
+                        if (!p.data.state.running) { stopDeployPolling(); renderDeploy(p.data, { keepForm: true }); loadApps(); }
+                    } finally { inflight = false; }
                 }, 1000);
+                _depPoll = timer;
             }
+        }
+
+        // Called by the app poll: a deploy that started without this tab
+        // asking (a push webhook, one that was queued) is followed live too.
+        let _depFollowAt = 0;
+        function followDeployIfRunning(app) {
+            if (currentTab !== 'deploy' || _depPoll || !app || app.id !== activeAppId) return;
+            if (app.last_deploy_status !== 'running' || Date.now() - _depFollowAt < 3000) return;
+            _depFollowAt = Date.now();
+            loadDeploy({ keepForm: true });
         }
 
         function renderDeploy(d, opts = {}) {

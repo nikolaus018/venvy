@@ -19,7 +19,8 @@ Normal case — Venvy is alive, you want a backup or to roll back: use the
 UI (System → Backups), or hit the API directly:
   - `POST /api/system/backup` bundles a consistent `data.db` snapshot (via
     `VACUUM INTO` — safe on a live WAL-mode database, unlike a raw `cp`),
-    `.venvy_key`, and all of `apps/` into one `full-*.tar.gz` in `backups/`.
+    `.venvy_key`, all of `apps/`, `app-state/` (each app's `$APP_DATA_DIR`)
+    and `volumes/` into one `full-*.tar.gz` in `backups/`.
     One file is a complete backup; no shell access to the server needed.
   - `POST /api/system/backup/restore/{filename}` rolls this same live
     server back to one of those archives in place: stops every running
@@ -36,7 +37,8 @@ elsewhere, and restore it. (You will be signed out: the users and sessions
 are the backup's.) By hand, without the UI:
   1. Stop Venvy on the new host.
   2. Untar a `full-*.tar.gz` backup (or place a manually-copied `data.db` +
-     `.venvy_key` + `apps/`) into the new working directory.
+     `.venvy_key` + `apps/` + `app-state/` + `volumes/`) into the new
+     working directory.
   3. Start Venvy — it picks up the restored files.
 
 Locked out — the only admin forgot the password or lost the authenticator:

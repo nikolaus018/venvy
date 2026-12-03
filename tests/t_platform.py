@@ -184,11 +184,15 @@ with server(repo, 55026) as (base, data, srv):  # its own port: t_ops (55021) ru
           str([(p["process_kind"], p["status"]) for p in cl.req("GET", f"/api/apps/{a1}/processes").json()]))
     worker = next(p for p in cl.req("GET", f"/api/apps/{a1}/processes").json() if p["process_kind"] == "worker")
     check("worker has its own log and its name", wait_for(lambda: "WORKER worker" in logs(worker["id"])), logs(worker["id"])[-200:])
+    # Until both have answered (a replica still booting under load leaves its
+    # share to the other copy, which is the proxy doing its job), 30 s at most.
     seen = set()
-    for _ in range(12):
+    end = time.time() + 30
+    while len(seen) < 2 and time.time() < end:
         rr = via("echo.test")
         if rr.status_code == 200:
             seen.add(rr.text.split()[0])
+        time.sleep(0.05)
     check("proxy spreads requests over the app and its replica", len(seen) == 2, str(seen))
     # zero-downtime restart: no request fails while it runs
     errors = []

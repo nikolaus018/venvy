@@ -416,17 +416,37 @@ class DuplicateReq(BaseModel):
     name: Optional[str] = None
 
 
+# What a copy does not take from the app it is made from: its identity and
+# folder, what it is doing right now and has done, how it is reached (port,
+# domain, tunnel), and what belongs to one app only (its push-hook secret,
+# its previews). Every other setting is copied.
+_NOT_DUPLICATED = {
+    "id", "name", "slug", "app_dir", "venv_path", "created_at", "updated_at", "status", "pid", "pid_start",
+    "systemd_scope", "last_exit_code", "last_start_time", "last_stop_time", "last_manually_stopped_at",
+    "port", "manual_ports", "detected_ports", "external_url", "domain", "url_source_pref", "start_on_boot",
+    "webhook_secret", "auto_deploy", "last_deploy_at", "last_deploy_status", "last_deploy_commit",
+    "parent_app_id", "process_kind", "process_name", "previews_enabled", "preview_domain", "preview_of", "user_id",
+}
+
+
 @router.post("/apps/{app_id}/duplicate")
 async def duplicate_app(
     app_id: int, req: DuplicateReq = DuplicateReq(),
     session: Session = Depends(get_session), user: User = Depends(require_operator),
     _rl: None = Depends(rate_limit_mutations),
 ):
-    """Copy an app: its files, settings and variables, with a fresh environment of its own.
-    Not copied: its port, domain, public route, logs and run history. Answers {"job_id"} and "app_id"."""
+    """Copy an app: its files, settings, variables and processes, with a fresh environment of its own.
+    Not copied: its port, domain, public route, push hook, previews, logs and run history.
+    Answers {"job_id"} and "app_id"."""
+    from venvy import runtimes
     src = _app_or_404(session, app_id)
     if src.status == "installing":
         raise HTTPException(409, "This app is still being set up.")
+    if src.parent_app_id:
+        raise HTTPException(400, "This is a process of another app; duplicate that app.")
+    if src.runtime in runtimes.ROOT_RUNTIMES and user.role != "admin":
+        # The copy would be a new app of a runtime that runs as root.
+        raise HTTPException(403, runtimes.ROOT_RUNTIME_ERROR)
     name = _clean_app_name(req.name or f"{src.name} copy")
     slug = sanitize_slug(name)
     user_dir = APPS_BASE_DIR / str(user.id)
@@ -436,15 +456,14 @@ async def duplicate_app(
         slug = f"{slug}-{int(time.time())}-{secrets.token_hex(3)}"
         new_dir = user_dir / slug
     await asyncio.to_thread(new_dir.mkdir, parents=True, mode=0o750)
+    settings = {k: v for k, v in src.model_dump().items() if k not in _NOT_DUPLICATED}
+    try:
+        venv_rel = Path(src.venv_path).relative_to(src.app_dir)
+    except ValueError:
+        venv_rel = Path("venv")
     new = App(
-        user_id=user.id, name=name, slug=slug, runtime=src.runtime, app_dir=str(new_dir),
-        venv_path=str(new_dir / "venv"), entrypoint=src.entrypoint, start_on_boot=False,
-        restart_policy=src.restart_policy, port=None, status="installing", env_json=src.env_json,
-        url_source_pref="local", memory_limit_mb=src.memory_limit_mb, cpu_limit_percent=src.cpu_limit_percent,
-        healthcheck_path=src.healthcheck_path, health_interval=src.health_interval,
-        health_failures=src.health_failures, health_restart=src.health_restart,
-        git_url=src.git_url, git_branch=src.git_branch, git_auth=src.git_auth, build_command=src.build_command,
-        runtime_version=src.runtime_version, disk_limit_mb=src.disk_limit_mb,
+        **settings, user_id=user.id, name=name, slug=slug, app_dir=str(new_dir), venv_path=str(new_dir / venv_rel),
+        start_on_boot=False, port=None, status="installing", url_source_pref="local",
     )
     session.add(new)
     session.commit()
@@ -472,6 +491,7 @@ async def duplicate_app(
                 await asyncio.to_thread(shutil.rmtree, RELEASES_TMP(new_id), True)
             await asyncio.to_thread(_chown_app_dir, row)
             await _create_environment(row, row.runtime_version)
+            from venvy import groups
             with Session(engine) as s:
                 row = s.get(App, new_id)
                 if not row:
@@ -480,6 +500,13 @@ async def duplicate_app(
                 s.add(row)
                 s.commit()
                 s.refresh(row)
+                # Its workers and replicas, as the original has them.
+                workers = {w.process_name: w.start_command for w in groups.children(s, app_id, "worker")
+                           if w.process_name and w.start_command}
+                if workers:
+                    groups.sync_workers(s, row, workers)
+                groups.sync_replicas(s, row)
+                s.refresh(row)
                 return _app_safe(row)
         except BaseException:
             await asyncio.to_thread(shutil.rmtree, new_dir, ignore_errors=True)
@@ -487,6 +514,8 @@ async def duplicate_app(
                 row = s.get(App, new_id)
                 if row:
                     s.delete(row)
+                for child in s.exec(select(App).where(App.parent_app_id == new_id)).all():
+                    s.delete(child)
                 for access in s.exec(select(AppAccess).where(AppAccess.app_id == new_id)).all():
                     s.delete(access)
                 s.commit()

@@ -102,6 +102,7 @@
                             // Always keep title in sync (handles renames)
                             const titleEl = document.getElementById('dash-title');
                             if (titleEl && titleEl.innerText !== app.name) titleEl.innerText = app.name;
+                            if (typeof followDeployIfRunning === 'function') followDeployIfRunning(app);
                             // Status badge
                             if (!prev || prev.status !== app.status) {
                                 applyStatusBadge(document.getElementById('dash-status'), appStatus(app));

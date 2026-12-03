@@ -228,11 +228,14 @@ Disables TOTP after re-verifying the current password.
 ### 5.2 User Management — `/api/users` (admin only)
 
 #### `GET /api/users`
-Returns `[{ "id", "username", "role" }, ...]`.
+Returns `[{ "id", "username", "role", "all_apps", "app_ids", "totp_enabled" }, ...]`.
 
 #### `POST /api/users`
 **Body:** `{ "username", "password", "role"? }` — role defaults to `operator`; must be one of `admin | operator | viewer`.
 **Errors:** `400` username taken, invalid role, or weak password.
+
+#### `PUT /api/users/{user_id}` (browser session)
+**Body:** any of `{ "role", "password", "reset_totp": true }`. Changes another user's role (making them `admin` gives them every app), sets a new password for them (same strength rules as `POST`), or switches their two-factor authentication off (a lost authenticator). A new role or password signs that user out of every session. `400` for your own account (change it under `PUT /api/auth/password`), an invalid role or a weak password; `404` for an unknown user.
 
 #### `DELETE /api/users/{user_id}`
 Deletes the account and its active sessions. **Does not** touch or reassign any apps (apps belong to the instance). `400` if attempting to delete yourself.
@@ -448,7 +451,7 @@ Logs rotate while the app runs once `app.log` passes `VENVY_LOG_MAX_MB` (default
 Host-level CPU/memory/disk/load averages via `psutil` (returns `{"error": "psutil not installed"}` if the optional dependency is absent). `disk` describes the filesystem that holds Venvy's data directory.
 
 #### `POST /api/system/backup` — admin only
-Creates a **full** backup: a consistent `data.db` snapshot (via `VACUUM INTO`, safe on a live WAL-mode database), the `.venvy_key` encryption key, and the entire `apps/` directory (code, venvs, logs), bundled into one `full-YYYYMMDD-HHMMSS.tar.gz` in `backups/`. This is the only kind of backup created from here on — one file is enough to fully restore Venvy, so backing up never requires shell/filesystem access to the server.
+Creates a **full** backup: a consistent `data.db` snapshot (via `VACUUM INTO`, safe on a live WAL-mode database), the `.venvy_key` encryption key, the entire `apps/` directory (code, venvs, logs), every app's `$APP_DATA_DIR` (`app-state/`, without caches) and the shared volumes (`volumes/`), bundled into one `full-YYYYMMDD-HHMMSS.tar.gz` in `backups/`. This is the only kind of backup created from here on — one file is enough to fully restore Venvy, so backing up never requires shell/filesystem access to the server.
 Runs as a **background job** (§4.4a); the job's `result` is:
 ```json
 { "ok": true, "path": "/.../backups/full-20260802-143000.tar.gz", "size_bytes": 104857600 }
@@ -485,7 +488,7 @@ Permanently deletes a backup of either type. Same filename validation as the dow
 #### `POST /api/system/backup/restore/{filename}` — admin only
 Rolls this **live** server back to a full backup — one made here or one uploaded. `409` if a backup or restore is already running; while one runs, `start`/`restart` of apps also answer `409`. The archive is unpacked and checked before anything is stopped, so an unreadable backup fails without touching the running instance. Only `type: "full"` backups are accepted (`400` for a legacy DB-only filename or anything not matching the naming scheme). **Body:** `{ "confirm": "RESTORE" }` — any other value is a `400` no-op, nothing is touched.
 
-Sequence: (1) creates a fresh full backup of the *current* state first, so the restore itself can be undone if it turns out to be a mistake — if this safety backup fails, the request aborts here and nothing else is touched; (2) stops every running app; (3) extracts the target archive to a staging directory, rejecting any entry whose path would land outside it — including writes through symlinks extracted earlier (symlinks themselves are allowed: every venv has one to the system Python); (4) closes all database connections, removes the old `data.db-wal`/`-shm` (SQLite would otherwise replay them onto the restored database) and swaps `apps/`, `data.db`, and `.venvy_key` into place; (5) restarts the whole Venvy process (`os.execv` — same PID, fresh process image) so every piece of in-memory state (DB connections, the encryption-key cache, active-process tracking, background tasks) reinitializes cleanly against the restored files.
+Sequence: (1) creates a fresh full backup of the *current* state first, so the restore itself can be undone if it turns out to be a mistake — if this safety backup fails, the request aborts here and nothing else is touched; (2) stops every running app; (3) extracts the target archive to a staging directory, rejecting any entry whose path would land outside it — including writes through symlinks extracted earlier (symlinks themselves are allowed: every venv has one to the system Python); (4) moves `app-state/`, `volumes/` and `apps/` aside and the backup's into their place, loads the backup's database into the live `data.db` through SQLite's backup API, and puts `.venvy_key` in place — if any of that fails, every folder moved aside goes back and nothing is changed (a restore cut off by a crash between two renames is put right at the next start); (5) restarts the whole Venvy process (`os.execv` — same PID, fresh process image) so every piece of in-memory state (DB connections, the encryption-key cache, active-process tracking, background tasks) reinitializes cleanly against the restored files.
 
 Steps 1–5 run as a **background job** (§4.4a); its `result` is `{ "ok": true, "restarting": true }`. The process restarts ~3 s after the job reports `done`, so a polling client sees the result before the connection drops. Progress through the steps, and the outcome after the restart, are at `GET /system/backup/status`. Sessions are part of the database: after restoring a backup from another server, or one older than your login, you have to sign in again. Apps that were running are stopped and stay stopped — start them again manually after reconnecting.
 
@@ -615,7 +618,7 @@ An integer from 1 to 50 (default 10, or `VENVY_KEEP_RELEASES`): how many release
 No login and no CSRF: the request proves itself. Accepts GitHub, Gitea and Forgejo (`X-Hub-Signature-256` / `X-Gitea-Signature`, an HMAC-SHA256 of the body with the secret), GitLab (`X-Gitlab-Token`), or `Authorization: Bearer <secret>` / `X-Venvy-Secret` from your own CI. Any failure answers `401` the same way. A `ping` answers `{ "pong": true }`; with `auto_deploy` off, for a push to another branch, a push of a tag, a push that deleted the branch, while the app is being set up, or for an event other than a push (the host's `X-GitHub-Event` / `X-Gitea-Event` / `X-Forgejo-Event` / `X-Gitlab-Event` header; a request without one counts as a push), `{ "deployed": false, "reason": … }`; otherwise it deploys (`{ "deployed": true }`). 60 requests a minute per client address.
 
 #### `POST /api/apps/{app_id}/duplicate`
-`require_operator`. `{ "name" }` (default "<name> copy"). Copies the files (as a snapshot), settings, health check, build command, variables and limits; builds a fresh environment. Not copied: port, domain, public route, logs, history. Answers `{ "job_id", "app_id" }`.
+`require_operator`. `{ "name" }` (default "<name> copy"). Copies the files (as a snapshot), every setting (run, build, deploy, health, limits, sandbox, secrets), the variables and the workers and replicas; builds a fresh environment. Not copied: port, domain, public routes, the push-hook secret and auto-deploy, previews, logs, history. A Compose app can be copied by an admin only (`403`); a worker or replica can't be copied on its own (`400`). Answers `{ "job_id", "app_id" }`.
 
 #### `POST /api/apps/{app_id}/venv/rebuild`
 `require_operator`. `{ "version": "3.12" }` (`""`: the system `python3`; must be one of `versions` of the python entry in `GET /api/runtimes`). Deletes the virtualenv, builds it again, reinstalls `requirements.txt`. The app must be stopped (`409`). Answers `{ "job_id" }`. `POST /api/apps/upload` also takes `python_version`.
@@ -732,10 +735,10 @@ Keys: `runtime`, `version`, `root`, `entrypoint`, `start`, `install`, `build`, `
 `POST /api/apps/{id}/run {command, timeout}` (operator, job: `{status, exit_code, duration, output}`). `GET|POST /api/system/jobs`, `PUT|DELETE /api/system/jobs/{id}`, `POST /api/system/jobs/{id}/run` (admin; run as `venvy-app-0`). `GET|POST /api/apps/{id}/backups`, `POST /api/apps/{id}/backups/{name}/restore {settings}` (`403` for a non-admin when the backup's settings would make the app a Compose app; a failed restore starts the app again if it was running), `DELETE …/{name}`, `GET …/{name}/download`.
 
 #### Edge (admin)
-`GET /api/system/edge`, `PUT /api/system/edge/caddy {enabled, email, venvy_hosts}` (writes `/etc/caddy/Caddyfile`, validates, reloads; Caddy asks `GET /_venvy/edge-ask?domain=` from loopback before getting a certificate), `PUT /api/system/edge/ngrok {token}`, `POST /api/apps/{id}/publish {provider: tailscale|ngrok, mode: serve|funnel, https_port, domain}`, `DELETE /api/apps/{id}/publish/{provider}`.
+`GET /api/system/edge`, `PUT /api/system/edge/caddy {enabled, email, venvy_hosts}` (writes `/etc/caddy/Caddyfile`, validates, reloads; Caddy asks `GET /_venvy/edge-ask?domain=` from loopback before getting a certificate; `enabled: false` takes Venvy's Caddyfile out again, putting back the one that was there before, and reloads), `PUT /api/system/edge/ngrok {token}`, `POST /api/apps/{id}/publish {provider: tailscale|ngrok, mode: serve|funnel, https_port, domain}`, `DELETE /api/apps/{id}/publish/{provider}`.
 
 #### Secrets back-ends, logs, telemetry, status (admin)
-`GET|PUT /api/system/secrets {vault_addr, vault_token, vault_namespace, sops_age_key}`. `GET|PUT /api/system/log-targets` (list of `{kind: syslog|journald|loki|http, host, port, protocol, url, token, username, password, apps}`; send `{id}` to keep an existing one). `GET|PUT /api/system/telemetry {otlp_url, otlp_headers, heartbeat_url}`. `GET /api/system/firewall`. `GET|PUT /api/system/status-page {enabled, title, apps}`. `GET|POST /api/monitors` (operator), `PUT|DELETE /api/monitors/{id}` (admin, or an operator with access to all apps) `{name, target: http(s)://… | tcp://host:port, interval, timeout, expect_status, enabled, public}`. `GET /api/apps/{id}/uptime`. `GET|PUT /api/system/replication {minutes}`, `POST /api/system/replication/run`.
+`GET|PUT /api/system/secrets {vault_addr, vault_token, vault_namespace, sops_age_key}`. `GET|PUT /api/system/log-targets` (list of `{kind: syslog|journald|loki|http, host, port, protocol, url, token, username, password, apps}`; send `{id}` to keep an existing one). `GET|PUT /api/system/telemetry {otlp_url, otlp_headers, heartbeat_url}`. `GET /api/system/firewall`. `GET|PUT /api/system/status-page {enabled, title, apps}`. `GET|POST /api/monitors` (operator), `PUT|DELETE /api/monitors/{id}` (admin, or an operator with access to all apps) `{name, target: http(s)://… | tcp://host:port, interval, timeout, expect_status, enabled, public}`. Monitors are checked side by side (one that takes its whole timeout holds up neither the others nor the heartbeat); redirects are followed up to 5 hops, never to a link-local or cloud metadata address. `PUT /api/system/secrets` and `PUT /api/system/telemetry` check every field before saving any (`400` for a link-local or metadata address). `GET /api/apps/{id}/uptime`. `GET|PUT /api/system/replication {minutes}`, `POST /api/system/replication/run`.
 
 #### Other servers (admin)
 `GET|POST /api/servers {name, url, token}`, `DELETE /api/servers/{id}`, `GET /api/servers/apps`, `POST /api/servers/{id}/apps/{remote app id}/{start|stop|restart|deploy}`.
@@ -928,6 +931,7 @@ A frozen build must bundle `web/` next to the executable's code.
 | DELETE | `/api/tokens/{id}` | authenticated (browser session) |
 | GET | `/api/users` | admin |
 | POST | `/api/users` | admin (browser session) |
+| PUT | `/api/users/{id}` | admin (browser session) |
 | DELETE | `/api/users/{id}` | admin (browser session) |
 | PUT | `/api/users/{id}/access` | admin (browser session) |
 | GET | `/api/runtimes` | viewer |

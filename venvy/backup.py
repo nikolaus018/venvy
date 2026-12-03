@@ -192,13 +192,33 @@ def load_operation_state() -> None:
                     with contextlib.suppress(OSError):
                         leftover.unlink()
         _purge_stale_backup_uploads()
-    # The previous apps/ of a restore that was cut off right at the end (see
-    # _swap): the restored one is in place, this copy is only taking up space.
-    for leftover in DATA_DIR.glob(_REPLACED_APPS_PREFIX + "*"):
-        if leftover.is_dir() and not leftover.is_symlink():
+    # The previous apps/, app-state/ or volumes/ of a restore that was cut off
+    # (see _swap). When the folder they were moved away from is there again,
+    # the restored one is in place and the copy only takes up space. When it
+    # is not (cut off between the two renames), the copy is all there is:
+    # it goes back.
+    from venvy.appspec import STATE_DIR
+    from venvy.volumes import VOLUMES_DIR
+    live_of = {"apps": APPS_BASE_DIR, "app-state": STATE_DIR, "volumes": VOLUMES_DIR}
+    leftovers = [(lo, APPS_BASE_DIR) for lo in DATA_DIR.glob(_REPLACED_APPS_PREFIX + "*")]
+    for lo in DATA_DIR.glob(_REPLACED_PREFIX + "*"):
+        sub = lo.name[len(_REPLACED_PREFIX):].rsplit("-", 1)[0]
+        if sub in live_of:
+            leftovers.append((lo, live_of[sub]))
+    for leftover, live in leftovers:
+        if not leftover.is_dir() or leftover.is_symlink():
+            continue
+        if live.exists() or live.is_symlink():
             shutil.rmtree(leftover, ignore_errors=True)
+        else:
+            logging.warning(f"A restore was cut off: putting {leftover.name} back as {live.name}/.")
+            with contextlib.suppress(OSError):
+                os.rename(leftover, live)
 
 
+# Where a restore moves the folders it replaces (`.replaced-<apps|app-state|volumes>-<hex>`).
+_REPLACED_PREFIX = ".replaced-"
+# The name older versions gave the replaced apps/ (cleaned up the same way).
 _REPLACED_APPS_PREFIX = ".apps-replaced-"
 
 
@@ -394,15 +414,24 @@ def _create_full_backup_archive(
     *report(step, detail, percent)* is told what is happening as it happens.
     *scheduled*: the backup schedule's, so not counted against _BACKUP_KEEP.
     """
+    from venvy.appspec import STATE_DIR
+    from venvy.volumes import VOLUMES_DIR
     BACKUP_DIR.mkdir(mode=0o700, exist_ok=True)
     report("measure")
     # Rough space check: gzip typically halves this; refuse clearly instead
-    # of filling the disk halfway through.
+    # of filling the disk halfway through. Everything that goes in counts —
+    # the apps' data and the volumes too, not only apps/ (they also drive
+    # the progress shown while archiving).
     apps_bytes = 0
-    for root, _dirs, files in os.walk(APPS_BASE_DIR):
-        for n in files:
-            with contextlib.suppress(OSError):
-                apps_bytes += os.lstat(os.path.join(root, n)).st_size
+    for top in (APPS_BASE_DIR, STATE_DIR, VOLUMES_DIR):
+        for root, dirs, files in os.walk(top):
+            if top == STATE_DIR:
+                rel = os.path.relpath(root, top)
+                # What _SKIP_ARC leaves out of the archive (caches, staging …).
+                dirs[:] = [d for d in dirs if not _SKIP_ARC.fullmatch(f"app-state/{rel}/{d}".replace("/./", "/"))]
+            for n in files:
+                with contextlib.suppress(OSError):
+                    apps_bytes += os.lstat(os.path.join(root, n)).st_size
     raw = apps_bytes + (DB_FILE.stat().st_size if DB_FILE.exists() else 0)
     free = shutil.disk_usage(BACKUP_DIR).free
     if raw // 2 + 256 * 1024 * 1024 > free:
@@ -449,8 +478,6 @@ def _create_full_backup_archive(
         _overrides.clear()
         _overrides.update(_sqlite_copies())
         report("archive", "", 0 if apps_bytes else None)
-        from venvy.appspec import STATE_DIR
-        from venvy.volumes import VOLUMES_DIR
         with tarfile.open(tmp_archive, "w:gz") as tar:
             tar.add(tmp_db, arcname="data.db")
             if _VENVY_KEY_FILE.exists():
@@ -868,53 +895,49 @@ async def _run_restore(admin: User, archive_path: Path) -> dict:
     def _swap():
         from venvy.appspec import STATE_DIR
         from venvy.volumes import VOLUMES_DIR
-        _op_step("replace", "Putting the backup's app data in place")
-        for sub, live in (("app-state", STATE_DIR), ("volumes", VOLUMES_DIR)):
-            if (staging / sub).is_symlink():
-                raise ValueError(f"Backup archive contains a symlink at {sub}/.")
-            if (staging / sub).is_dir():
-                old = DATA_DIR / f".replaced-{sub}-{secrets.token_hex(4)}"
-                if live.exists():
-                    os.rename(live, old)
-                try:
-                    os.rename(staging / sub, live)
-                except OSError:
-                    shutil.move(str(staging / sub), str(live))
-                shutil.rmtree(old, ignore_errors=True)
-        _op_step("replace", "Putting the backup's app files in place")
-        # apps/ is moved aside, not deleted, until the database and the key
-        # are in as well: if one of those steps fails, the server would
-        # otherwise be left with the backup's apps under its own database —
-        # or, deleted first and then interrupted, with no apps at all. Two
-        # renames on one filesystem, so there is no moment without an apps/.
-        replaced: Optional[Path] = None
-        new_apps_in_place = False
+        # Every folder that is replaced (the apps' data, the volumes, the apps)
+        # is moved aside, not deleted, until the database and the key are in
+        # as well: if one of those steps fails, all of them go back, and the
+        # server is as it was. (The apps' data and the volumes used to be
+        # replaced, and the old ones deleted, before the database was loaded:
+        # a failure there left the backup's data under the current database,
+        # with the current data gone.) Renames on one filesystem, so there is
+        # no moment without the folder.
+        moved = []      # [live folder, where the old one went (or None), new one put in place]
         try:
-            if (staging / "apps").is_symlink():
-                raise ValueError("Backup archive contains a symlink at apps/.")
-            if (staging / "apps").is_dir():
-                if APPS_BASE_DIR.exists():
-                    replaced = DATA_DIR / f"{_REPLACED_APPS_PREFIX}{secrets.token_hex(4)}"
-                    os.rename(APPS_BASE_DIR, replaced)
-                new_apps_in_place = True
+            for sub, live, label in (("app-state", STATE_DIR, "app data"), ("volumes", VOLUMES_DIR, "volumes"),
+                                     ("apps", APPS_BASE_DIR, "app files")):
+                src = staging / sub
+                if src.is_symlink():
+                    raise ValueError(f"Backup archive contains a symlink at {sub}/.")
+                if not src.is_dir():
+                    continue
+                _op_step("replace", f"Putting the backup's {label} in place")
+                old = None
+                if live.exists() or live.is_symlink():
+                    old = DATA_DIR / f"{_REPLACED_PREFIX}{sub}-{secrets.token_hex(4)}"
+                    os.rename(live, old)
+                entry = [live, old, False]
+                moved.append(entry)
+                entry[2] = True      # from here on, whatever is at `live` is the backup's
                 try:
-                    os.rename(staging / "apps", APPS_BASE_DIR)
+                    os.rename(src, live)
                 except OSError:
-                    # backups/ is on another filesystem than apps/: copy.
-                    shutil.move(str(staging / "apps"), str(APPS_BASE_DIR))
+                    # backups/ is on another filesystem than the data: copy.
+                    shutil.move(str(src), str(live))
             _load_database_and_key()
         except BaseException:
-            if new_apps_in_place and replaced is None:
-                shutil.rmtree(APPS_BASE_DIR, ignore_errors=True)
-            elif replaced is not None:
-                if new_apps_in_place:
-                    shutil.rmtree(APPS_BASE_DIR, ignore_errors=True)
-                with contextlib.suppress(OSError):
-                    os.rename(replaced, APPS_BASE_DIR)
+            for live, old, placed in reversed(moved):
+                if placed:
+                    shutil.rmtree(live, ignore_errors=True)
+                if old is not None:
+                    with contextlib.suppress(OSError):
+                        os.rename(old, live)
             raise
-        if replaced is not None:
-            _op_step("replace", "Removing the previous app files")
-            shutil.rmtree(replaced, ignore_errors=True)
+        _op_step("replace", "Removing the previous app files")
+        for _live, old, _placed in moved:
+            if old is not None:
+                shutil.rmtree(old, ignore_errors=True)
 
     def _load_database_and_key():
         # The database is loaded *into* the live file through SQLite's backup

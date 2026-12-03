@@ -47,6 +47,36 @@
             renderTokens(r.data.token);
         }
 
+        // ── Another user's role, password and two-factor (admins) ────────────────
+        async function openUserEdit(userId, username) {
+            const u = await apiJson('GET', '/users');
+            if (!u.ok) { showToast(u.error, 'error'); return; }
+            const user = u.data.find(x => x.id === userId);
+            if (!user) { showToast('That user no longer exists.', 'error'); loadUsers(); return; }
+            const body = buildModal('user-edit-modal', `Edit ${username}`, { width: 'max-w-md', zIndex: 95 });
+            body.innerHTML = `<div class="space-y-3">
+                ${selectHtml('ue-role', 'Role', [['admin', 'Admin'], ['operator', 'Operator'], ['viewer', 'Viewer']], user.role)}
+                ${fieldHtml('ue-pwd', 'New password', { type: 'password', placeholder: 'leave blank to keep the current one', attrs: 'autocomplete="new-password"', hint: 'At least 8 characters, with letters and numbers.' })}
+                ${user.totp_enabled ? `<label class="flex items-start gap-2 text-sm cursor-pointer select-none" style="color:var(--text)"><input type="checkbox" id="ue-totp" class="rounded mt-1"> <span>Switch two-factor authentication off<span class="block text-xs" style="color:var(--text3)">For a lost authenticator: they sign in with the password alone and can set it up again.</span></span></label>` : ''}
+                <p class="text-xs" style="color:var(--text3)">A new role or password signs ${escapeHtml(username)} out everywhere.</p>
+                <div class="flex gap-3 pt-1"><button class="btn-ghost flex-1 py-2.5 text-sm font-medium rounded-xl" data-on-click="closeModal('user-edit-modal')">Cancel</button>
+                    <button class="btn-primary flex-1 py-2.5 text-sm rounded-xl" id="ue-save">Save</button></div></div>`;
+            $id('ue-save').addEventListener('click', async () => {
+                const payload = {};
+                const role = $id('ue-role').value;
+                if (role !== user.role) payload.role = role;
+                // Not trimmed: a password is used exactly as typed.
+                const pwd = $id('ue-pwd').value;
+                if (pwd) payload.password = pwd;
+                if ($id('ue-totp')?.checked) payload.reset_totp = true;
+                if (!Object.keys(payload).length) { closeModal('user-edit-modal'); return; }
+                const r = await apiJson('PUT', `/users/${userId}`, payload);
+                if (!r.ok) { showToast(r.error, 'error'); return; }
+                closeModal('user-edit-modal'); showToast('Saved', 'success', 1500); loadUsers();
+            });
+            openModal('user-edit-modal');
+        }
+
         // ── Which apps a user may use ────────────────────────────────────────────
         async function openUserAccess(userId, username) {
             const [u, apps] = await Promise.all([apiJson('GET', '/users'), apiJson('GET', '/apps')]);

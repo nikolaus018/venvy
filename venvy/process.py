@@ -314,14 +314,26 @@ def _verify_port_free(port: int) -> bool:
     return True
 
 
+_ipv4_cache: tuple = (0.0, "")
+_IPV4_TTL = 30.0
+
+
 def get_server_ipv4() -> str:
-    """Return the LAN IPv4 of this machine (best-effort)."""
+    """Return the LAN IPv4 of this machine (best-effort). Remembered for half a
+    minute: the app list (polled every second by each open browser) asks once
+    per app, and the answer is a socket and a route lookup each time."""
+    global _ipv4_cache
+    now = time.monotonic()
+    if _ipv4_cache[1] and now - _ipv4_cache[0] < _IPV4_TTL:
+        return _ipv4_cache[1]
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
+            ip = s.getsockname()[0]
     except Exception:
-        return "127.0.0.1"
+        ip = "127.0.0.1"
+    _ipv4_cache = (now, ip)
+    return ip
 
 
 def _build_app_env(db_app: App, spec=None, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -1893,7 +1905,9 @@ def _collect_metrics_tick(active_pids: Dict[int, int], proc_cache: Dict[int, "ps
     for pid in list(proc_cache.keys()):
         if pid not in live_pids:
             proc_cache.pop(pid, None)
-    for app_id in [a for a in _cpu_seen if a not in active_pids]:
+    # list(): this runs in a thread, and the event loop drops entries of
+    # deleted apps (forget_app_runtime) at any moment.
+    for app_id in [a for a in list(_cpu_seen) if a not in active_pids]:
         _cpu_seen.pop(app_id, None)
     return host_cpu, snapshot
 

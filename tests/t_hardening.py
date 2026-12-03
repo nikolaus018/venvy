@@ -103,7 +103,7 @@ with server(repo, PORT, data=data, keep=True) as (base, d, srv):
     except RuntimeError as e: err = str(e)
     check("…and is refused on restore", "through a link" in err, err)
     check("…with nothing touched", any(a["id"] == keeper for a in cl.req("GET", "/api/apps").json())
-          and not Path("/tmp/venvy-escaped.txt").exists() and not list(Path(data).glob(".apps-replaced-*")))
+          and not Path("/tmp/venvy-escaped.txt").exists() and not list(Path(data).glob(".apps-replaced-*")) and not list(Path(data).glob(".replaced-*")))
     check("the refused archive can be deleted again", cl.req("DELETE", f"/api/system/backups/{r.json()['filename']}").status_code == 200)
 
     # ── the server is killed; its app keeps running without it ──

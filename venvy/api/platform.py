@@ -22,6 +22,7 @@ from sqlmodel import Session, select
 from venvy import (appbackup, appspec, deploy, edge, federation, firewall, forwards, groups, kv, logship, own_hosts,
                    proxy, replication, routing, runtimes, scheduler, secrets_ext, services, telemetry, toolchains,
                    volumes)
+from venvy.api.cron import JobReq
 from venvy.apps import _app_safe, _clean_app_name, sanitize_slug
 from venvy.audit import audit_log
 from venvy.auth import (check_admin, check_ip_allowlist, get_current_user, get_download_user, has_app_access,
@@ -145,14 +146,13 @@ def host_jobs(session: Session = Depends(get_session), admin: User = Depends(che
 
 
 @router.post("/system/jobs")
-def add_host_job(req: dict, session: Session = Depends(get_session), admin: User = Depends(check_admin),
+def add_host_job(req: JobReq, session: Session = Depends(get_session), admin: User = Depends(check_admin),
                  _rl: None = Depends(rate_limit_mutations)):
     """A job that belongs to no app: runs as the unprivileged user venvy-app-0 in DATA_DIR/host-jobs."""
-    from venvy.api.cron import JobReq, _clean, _json
-    try:
-        j = ScheduledJob(app_id=0, **_clean(JobReq(**req)))
-    except TypeError:
-        raise HTTPException(400, "name, schedule and command are needed.")
+    from venvy.api.cron import MAX_JOBS_PER_APP, _clean, _json
+    if len(session.exec(select(ScheduledJob).where(ScheduledJob.app_id == 0)).all()) >= MAX_JOBS_PER_APP:
+        raise HTTPException(400, f"There can be {MAX_JOBS_PER_APP} host jobs at most.")
+    j = ScheduledJob(app_id=0, **_clean(req))
     session.add(j)
     session.commit()
     session.refresh(j)
@@ -161,16 +161,17 @@ def add_host_job(req: dict, session: Session = Depends(get_session), admin: User
 
 
 @router.put("/system/jobs/{job_id}")
-def put_host_job(job_id: int, req: dict, session: Session = Depends(get_session), admin: User = Depends(check_admin),
+def put_host_job(job_id: int, req: JobReq, session: Session = Depends(get_session), admin: User = Depends(check_admin),
                  _rl: None = Depends(rate_limit_mutations)):
-    from venvy.api.cron import JobReq, _clean, _json
+    from venvy.api.cron import _clean, _json
     j = session.get(ScheduledJob, job_id)
     if not j or j.app_id != 0:
         raise HTTPException(404)
-    for k, v in _clean(JobReq(**req)).items():
+    for k, v in _clean(req).items():
         setattr(j, k, v)
     session.add(j)
     session.commit()
+    audit_log(admin.username, "host_job_update", f"'{j.name}' {j.schedule}")
     return _json(j)
 
 
@@ -189,6 +190,9 @@ def del_host_job(job_id: int, session: Session = Depends(get_session), admin: Us
 @router.post("/system/jobs/{job_id}/run")
 async def run_host_job(job_id: int, session: Session = Depends(get_session), admin: User = Depends(check_admin),
                  _rl: None = Depends(rate_limit_mutations)):
+    from venvy.process import restore_in_progress
+    if restore_in_progress():
+        raise HTTPException(409, "A backup restore is in progress.")
     j = session.get(ScheduledJob, job_id)
     if not j or j.app_id != 0:
         raise HTTPException(404)
@@ -196,6 +200,7 @@ async def run_host_job(job_id: int, session: Session = Depends(get_session), adm
         scheduler.start_job(j.id, admin.username)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+    audit_log(admin.username, "host_job_run", f"'{j.name}'")
     return {"ok": True}
 
 
@@ -528,7 +533,9 @@ def detach_volume(app_id: int, vid: int, session: Session = Depends(get_session)
     if v:
         with contextlib.suppress(RuntimeError):
             volumes.apply_acl(v)
-    return {"ok": True}
+    a = session.get(App, app_id)
+    audit_log(admin.username, "volume_detach", f"{v.name if v else vid} from app '{a.name if a else app_id}'")
+    return {"ok": True, "restart_needed": bool(a and a.status == "running")}
 
 
 # ---------------------------------------------------------------------------
@@ -631,7 +638,10 @@ def unbind_service(app_id: int, bid: int, session: Session = Depends(get_session
         raise HTTPException(404)
     session.delete(b)
     session.commit()
-    return {"ok": True}
+    a, svc = session.get(App, app_id), session.get(App, b.service_app_id)
+    audit_log(user.username, "service_unbind",
+              f"app '{a.name if a else app_id}' no longer uses '{svc.name if svc else b.service_app_id}'")
+    return {"ok": True, "restart_needed": bool(a and a.status == "running")}
 
 
 # ---------------------------------------------------------------------------
@@ -699,30 +709,44 @@ def get_secrets_cfg(admin: User = Depends(check_admin)):
             "sops_installed": bool(shutil.which("sops"))}
 
 
+def _outbound_url(raw: Optional[str], what: str, field: str) -> str:
+    """A URL Venvy will send requests to: "" (none), or http(s) and not a
+    link-local / cloud metadata address. Raises 400."""
+    from venvy.notify import _check_safe_outbound_url
+    u = (raw or "").strip()
+    if not u:
+        return ""
+    if not u.startswith(("https://", "http://")):
+        raise HTTPException(400, f"The {what} must be http(s)://")
+    try:
+        _check_safe_outbound_url(u, field)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return u
+
+
 @router.put("/system/secrets")
 def put_secrets_cfg(req: SecretsCfg, admin: User = Depends(check_admin), _rl: None = Depends(rate_limit_mutations)):
-    from venvy.notify import _check_safe_outbound_url
+    # Everything is checked before anything is saved: a refused age key must not
+    # leave the Vault settings of the same request saved.
+    sops_key = None
+    if req.sops_age_key is not None:
+        sops_key = req.sops_age_key.strip()
+        if sops_key and not sops_key.startswith("AGE-SECRET-KEY-"):
+            raise HTTPException(400, "That is not an age secret key (AGE-SECRET-KEY-…).")
     v = kv.get_json(secrets_ext.VAULT_KEY, {}, secret=True) or {}
     if req.vault_addr is not None:
-        addr = req.vault_addr.strip().rstrip("/")
-        if addr:
-            if not addr.startswith(("https://", "http://")):
-                raise HTTPException(400, "The Vault address must be http(s)://")
-            with contextlib.suppress(Exception):
-                _check_safe_outbound_url(addr, "vault_addr")
-        if addr != v.get("addr"):
-            v.pop("token", None) if req.vault_token is None else None     # a token goes with its server
+        addr = _outbound_url(req.vault_addr.rstrip("/ "), "Vault address", "vault_addr")
+        if addr != v.get("addr") and req.vault_token is None:
+            v.pop("token", None)        # a token goes with its server
         v["addr"] = addr
     if req.vault_token is not None:
         v["token"] = req.vault_token.strip()
     if req.vault_namespace is not None:
         v["namespace"] = req.vault_namespace.strip()
     kv.put_json(secrets_ext.VAULT_KEY, v, secret=True)
-    if req.sops_age_key is not None:
-        key = req.sops_age_key.strip()
-        if key and not key.startswith("AGE-SECRET-KEY-"):
-            raise HTTPException(400, "That is not an age secret key (AGE-SECRET-KEY-…).")
-        kv.put(secrets_ext.SOPS_KEY, _encrypt_secret(key) if key else "")
+    if sops_key is not None:
+        kv.put(secrets_ext.SOPS_KEY, _encrypt_secret(sops_key) if sops_key else "")
     audit_log(admin.username, "secrets_backend_change", "vault/sops settings")
     return get_secrets_cfg(admin)
 
@@ -764,29 +788,21 @@ def get_telemetry(admin: User = Depends(check_admin)):
 
 @router.put("/system/telemetry")
 def put_telemetry(req: TelemetryCfg, admin: User = Depends(check_admin), _rl: None = Depends(rate_limit_mutations)):
-    from venvy.notify import _check_safe_outbound_url
-    if req.otlp_url is not None or req.otlp_headers is not None:
+    # Checked first, saved after: a refused heartbeat URL must not leave the OTLP half saved.
+    otlp_url = _outbound_url(req.otlp_url, "OTLP URL", "otlp_url") if req.otlp_url is not None else None
+    heartbeat = _outbound_url(req.heartbeat_url, "heartbeat URL", "heartbeat_url") if req.heartbeat_url is not None else None
+    for k, v in (req.otlp_headers or {}).items():
+        if not _HEADER_RE.fullmatch(k) or any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in v) or len(v) > 4000:
+            raise HTTPException(400, f"The header {k!r} can't be set.")
+    if otlp_url is not None or req.otlp_headers is not None:
         o = kv.get_json(telemetry.OTLP_KEY, {}, secret=True) or {}
-        if req.otlp_url is not None:
-            u = req.otlp_url.strip()
-            if u:
-                if not u.startswith(("https://", "http://")):
-                    raise HTTPException(400, "The OTLP URL must be http(s)://")
-                _check_safe_outbound_url(u, "otlp_url")
-            o["url"] = u
+        if otlp_url is not None:
+            o["url"] = otlp_url
         if req.otlp_headers is not None:
-            for k, v in req.otlp_headers.items():
-                if not _HEADER_RE.fullmatch(k) or any(c in v for c in "\r\n\0"):
-                    raise HTTPException(400, f"The header {k!r} can't be set.")
             o["headers"] = req.otlp_headers
         kv.put_json(telemetry.OTLP_KEY, o, secret=True)
-    if req.heartbeat_url is not None:
-        u = req.heartbeat_url.strip()
-        if u:
-            if not u.startswith(("https://", "http://")):
-                raise HTTPException(400, "The heartbeat URL must be http(s)://")
-            _check_safe_outbound_url(u, "heartbeat_url")
-        kv.put_json(telemetry.HEARTBEAT_KEY, {"url": u}, secret=True)
+    if heartbeat is not None:
+        kv.put_json(telemetry.HEARTBEAT_KEY, {"url": heartbeat}, secret=True)
     audit_log(admin.username, "telemetry_change", "otlp/heartbeat settings")
     return get_telemetry(admin)
 
@@ -860,6 +876,7 @@ def put_monitor(mid: int, req: MonitorReq, session: Session = Depends(get_sessio
         setattr(m, k, v)
     session.add(m)
     session.commit()
+    audit_log(user.username, "monitor_change", f"{m.name} {m.target}")
     return _mon_json(m)
 
 
@@ -1011,6 +1028,7 @@ async def unpublish(app_id: int, provider: str, session: Session = Depends(get_s
     a.external_url = None
     session.add(a)
     session.commit()
+    audit_log(admin.username, "app_unpublish", f"app '{a.name}' (id={app_id}) from {provider}")
     return {"ok": True}
 
 
@@ -1191,11 +1209,12 @@ async def restore_app_backup(app_id: int, name: str, req: AppRestoreReq = AppRes
 @router.delete("/apps/{app_id}/backups/{name}")
 def delete_app_backup(app_id: int, name: str, session: Session = Depends(get_session),
                       user: User = Depends(require_operator), _rl: None = Depends(rate_limit_mutations)):
-    _main(session, app_id)
+    a = _main(session, app_id)
     try:
         appbackup.delete(app_id, name)
     except ValueError as exc:
         raise HTTPException(404, str(exc))
+    audit_log(user.username, "app_backup_delete", f"app '{a.name}' (id={app_id}): {name}")
     return {"ok": True}
 
 

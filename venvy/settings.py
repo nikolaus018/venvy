@@ -6,7 +6,9 @@ from venvy.cloudflare import _sanitize_cf_value
 from venvy.crypto import _encrypt_secret
 
 
-# Kept by their own API (encrypted JSON or scheduler state), never through the generic one.
+# Kept by their own API (encrypted JSON or scheduler state), never through the
+# generic one: written there, they would skip that API's checks (an outbound
+# URL, an age key) or be read back as ciphertext.
 _INTERNAL_KEYS = (
     "global_env",
     "backup_remote",
@@ -15,6 +17,17 @@ _INTERNAL_KEYS = (
     "backup_keep",
     "backup_scheduled_names",
     "backup_last_scheduled",
+    "vault",                # secrets_ext.VAULT_KEY
+    "sops_age_key",         # secrets_ext.SOPS_KEY
+    "otlp",                 # telemetry.OTLP_KEY
+    "heartbeat",            # telemetry.HEARTBEAT_KEY
+    "status_page",          # telemetry.STATUS_KEY
+    "db_replication",       # replication.KEY
+    "log_targets",          # logship.KEY
+    "edge_caddy",           # edge.CADDY_KEY
+    "edge_tailscale",       # edge.TAILSCALE_KEY
+    "edge_ngrok",           # edge.NGROK_KEY
+    "edge_ngrok_apps",      # edge.NGROK_APPS_KEY
 )
 
 

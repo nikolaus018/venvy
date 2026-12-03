@@ -116,13 +116,9 @@
             };
         }
 
-        // ── Auto-save settings ───────────────────────────────────────────────────
-        // All settings fields save automatically:
-        //   restart_policy, start_on_boot → onChange (instant)
-        //   entrypoint → onBlur (after typing)
-        //   port       → onBlur (after typing, or on Clear)
-        //   env_vars   → onBlur (JSON parsed first)
-        // A subtle indicator shows saving/saved state.
+        // ── Save indicator ───────────────────────────────────────────────────────
+        // Settings are saved by a card's Save button (saveSettings, one PUT with
+        // every changed field); this small indicator shows saving / saved / failed.
 
         let _autoSaveTimer = null;
 
@@ -370,7 +366,6 @@
                 // Deploy now reads the build command from the deploy state.
                 if (currentTab === 'deploy' && typeof loadDeploy === 'function') loadDeploy();
                 if (currentTab === 'network' && typeof loadHosting === 'function') loadHosting('network');
-                checkSettingsDirty();
 
                 _showAutosave('saved');
                 checkSettingsDirty();
@@ -378,7 +373,7 @@
                 showToast('Settings saved successfully.', 'success');
             } catch (e) {
                 showToast('Network error: ' + e.message, 'error');
-                _showAutosave('error');
+                if (targetAppId === activeAppId) _showAutosave('error');
             } finally {
                 btn.disabled = false;
                 btnText.innerText = 'Save';

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlmodel import select, Session
 
-from venvy import own_hosts, ports
+from venvy import own_hosts, ports, proxy
 from venvy.audit import audit_log
 from venvy.auth import (
     check_admin,
@@ -561,6 +561,7 @@ async def publish_cf_route(
             fresh_app.external_url = f"https://{new_hostname}"
             s.add(fresh_app)
         s.commit()
+    proxy.invalidate()      # the proxy serves tunnel hostnames too (apps with replicas)
     audit_log(user.username, "tunnel_publish", f"app '{app_name}' (id={app_id}) -> {new_hostname}")
 
     return {
@@ -634,5 +635,6 @@ async def unpublish_cf_route(
             fresh_app.external_url = f"https://{other_active.hostname}" if other_active else None
             s.add(fresh_app)
         s.commit()
-    audit_log(user.username, "tunnel_unpublish", f"app '{app_name}' (id={app_id})")
+    proxy.invalidate()
+    audit_log(user.username, "tunnel_unpublish", f"app '{app_name}' (id={app_id}): {hostname}")
     return {"ok": True}

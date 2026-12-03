@@ -73,7 +73,10 @@ def _app_safe(app_row: App, reveal_secrets: bool = True) -> dict:
     else:
         d["env_json"] = "{}"
         d["env_redacted"] = app_row.env_json not in ("", "{}")
-        d["build_command"] = ""
+        # Commands can carry a password inline (a database URL, a token in a
+        # header): a viewer gets none of them, as with jobs and the build command.
+        for key in ("build_command", "start_command", "install_command", "release_command", "health_command"):
+            d[key] = "" if d.get(key) else d.get(key)
         if d.get("git_url"):
             d["git_url"] = _redact_git_url(d["git_url"])
     local_url = f"http://{get_server_ipv4()}:{app_row.port}" if app_row.port else None

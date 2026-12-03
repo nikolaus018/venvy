@@ -212,6 +212,32 @@ def clean_target(t: str, local_ok: bool = True) -> str:
     return t
 
 
+_MAX_REDIRECTS = 5
+
+
+async def _http_check(http: aiohttp.ClientSession, m: UrlMonitor) -> int:
+    """The status the monitor's URL ends up answering with. Redirects are
+    followed one by one, each target checked like the monitor's own: a
+    redirect must not lead the check to a cloud metadata address."""
+    import urllib.parse
+    from venvy.notify import _check_safe_outbound_host
+    url = m.target
+    for _ in range(_MAX_REDIRECTS + 1):
+        async with http.get(url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=m.timeout)) as r:
+            location = r.headers.get("Location")
+            if r.status not in (301, 302, 303, 307, 308) or not location:
+                return r.status
+        nxt = urllib.parse.urljoin(url, location)
+        if not nxt.startswith(("http://", "https://")):
+            raise RuntimeError("redirected to something that isn't http(s)")
+        try:
+            _check_safe_outbound_host(urllib.parse.urlsplit(nxt).hostname or "", "redirect")
+        except ValueError as exc:
+            raise RuntimeError(str(exc))
+        url = nxt
+    raise RuntimeError(f"more than {_MAX_REDIRECTS} redirects")
+
+
 async def check_target(http: aiohttp.ClientSession, m: UrlMonitor) -> Tuple[bool, Optional[float], str]:
     t0 = time.monotonic()
     try:
@@ -220,10 +246,13 @@ async def check_target(http: aiohttp.ClientSession, m: UrlMonitor) -> Tuple[bool
             host, _, port = hostport.rpartition(":")
             _r, w = await asyncio.wait_for(asyncio.open_connection(host.strip("[]"), int(port)), m.timeout)
             w.close()
+            with contextlib.suppress(Exception):
+                await w.wait_closed()
             return True, (time.monotonic() - t0) * 1000, ""
-        async with http.get(m.target, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=m.timeout)) as r:
-            ok = (r.status == m.expect_status) if m.expect_status else r.status < 400
-            return ok, (time.monotonic() - t0) * 1000, "" if ok else f"HTTP {r.status}"
+        # One time limit for the whole check, redirects included.
+        status = await asyncio.wait_for(_http_check(http, m), m.timeout)
+        ok = (status == m.expect_status) if m.expect_status else status < 400
+        return ok, (time.monotonic() - t0) * 1000, "" if ok else f"HTTP {status}"
     except asyncio.TimeoutError:
         return False, None, f"no answer within {m.timeout} s"
     except Exception as exc:
@@ -231,31 +260,61 @@ async def check_target(http: aiohttp.ClientSession, m: UrlMonitor) -> Tuple[bool
 
 
 _mon_next: Dict[int, float] = {}
+_mon_running: set = set()
+_mon_tasks: set = set()
+_MON_CONCURRENCY = asyncio.Semaphore(20)
+
+
+async def _run_monitor(http: aiohttp.ClientSession, m: UrlMonitor) -> None:
+    try:
+        async with _MON_CONCURRENCY:
+            ok, ms, err = await check_target(http, m)
+
+        def _record():
+            with Session(engine) as s:
+                row = s.get(UrlMonitor, m.id)
+                if row is None:
+                    return None
+                before = row.last_ok
+                row.last_ok, row.last_ms, row.last_error, row.last_checked = ok, ms, err, utc_now()
+                s.add(row)
+                s.add(UptimeSample(target=f"mon:{m.id}", ok=ok, ms=ms))
+                s.commit()
+                return before, row.name, row.target
+
+        rec = await asyncio.to_thread(_record)
+        if rec is None:
+            return
+        before, name, target = rec
+        if before is not None and before != ok:
+            if ok:
+                notify.emit("monitor_up", f"{name} is up again", target)
+            else:
+                notify.emit("monitor_down", f"{name} is down", f"{target}: {err}", level="error")
+    finally:
+        _mon_running.discard(m.id)
 
 
 async def run_monitors(http: aiohttp.ClientSession) -> None:
-    with Session(engine) as s:
-        mons = [m for m in s.exec(select(UrlMonitor)).all() if m.enabled]
+    """Start the checks that are due, side by side, and return at once: a
+    monitor that takes its whole timeout to fail must not hold up the
+    others, nor the heartbeat that runs in the same loop (a late heartbeat
+    is reported by the service that receives it as this host being down)."""
+    def _load():
+        with Session(engine) as s:
+            return [m for m in s.exec(select(UrlMonitor)).all() if m.enabled]
+    mons = await asyncio.to_thread(_load)
     now = time.monotonic()
+    for k in [k for k in _mon_next if k not in {m.id for m in mons}]:
+        _mon_next.pop(k, None)
     for m in mons:
-        if now < _mon_next.get(m.id, 0):
+        if now < _mon_next.get(m.id, 0) or m.id in _mon_running:
             continue
         _mon_next[m.id] = now + max(10, m.interval)
-        ok, ms, err = await check_target(http, m)
-        with Session(engine) as s:
-            row = s.get(UrlMonitor, m.id)
-            if row is None:
-                continue
-            before = row.last_ok
-            row.last_ok, row.last_ms, row.last_error, row.last_checked = ok, ms, err, utc_now()
-            s.add(row)
-            s.add(UptimeSample(target=f"mon:{m.id}", ok=ok, ms=ms))
-            s.commit()
-        if before is not None and before != ok:
-            if ok:
-                notify.emit("monitor_up", f"{m.name} is up again", m.target)
-            else:
-                notify.emit("monitor_down", f"{m.name} is down", f"{m.target}: {err}", level="error")
+        _mon_running.add(m.id)
+        t = asyncio.ensure_future(_run_monitor(http, m))
+        _mon_tasks.add(t)
+        t.add_done_callback(_mon_tasks.discard)
 
 
 # ---------------------------------------------------------------------------
@@ -460,4 +519,7 @@ async def telemetry_task() -> None:
     except asyncio.CancelledError:
         pass
     finally:
+        for t in list(_mon_tasks):
+            t.cancel()
+        await asyncio.gather(*_mon_tasks, return_exceptions=True)
         await http.close()

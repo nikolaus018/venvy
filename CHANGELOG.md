@@ -5,6 +5,28 @@ the version it runs under System → Venvy → What's new, and the release on Gi
 uses the same text. Every release needs its section here: the release workflow
 stops without one.
 
+## v5.1.2
+
+Fixes from a review of the whole code base (docs/review-2026-12-03.md).
+
+- A restore that fails while loading the backup's database leaves the server exactly as it was. The apps' data (`$APP_DATA_DIR`) and the shared volumes used to be replaced, and the current ones deleted, before that step: a failure there left the backup's data under the current database. A restore cut off by a crash in the middle is put right at the next start.
+- An atomic deploy whose build fails puts back the settings and workers the new code's `venvy.toml` or Procfile brought in; the app kept running its old code with the new start command and workers.
+- Deleting an app no longer holds every other change to the database up while its Docker image is removed (up to a minute, after which other saves failed with "database is locked").
+- URL monitors are checked side by side. A monitor that took its whole timeout used to hold up the others and the heartbeat, so the heartbeat service could report a healthy host as down. Redirects are not followed to cloud metadata addresses.
+- Duplicating an app copies every setting (start, install and release commands, root folder, health check, stop signal, limits, sandbox, egress, secrets …) and its workers and replicas; it used to copy only a few, and a copy of an app with a start command didn't start. A Compose app can be duplicated by an admin only.
+- **Manage Users → Edit:** an admin can change another user's role, set a new password for them, or switch their two-factor authentication off (a lost phone). A new role or password signs that user out everywhere. (`PUT /api/users/{id}`.)
+- Saving settings of an app that has a domain no longer fails with "Something other than this app is listening" when only another setting changed; the port is checked when the domain or the port changes.
+- The disk limit's "Stop the app" holds: an app started again while still over its limit is stopped again (after measuring afresh).
+- TCP port forwards pass a half-close on: a client that sends its request and then closes its sending side gets the whole answer.
+- Switching Caddy off puts back the Caddyfile from before Venvy wrote its own and reloads Caddy; it used to keep serving Venvy's configuration.
+- An app published through Tailscale is followed to its new port when it gets another one at start.
+- Telemetry and secrets back-end settings check every field before saving any: a refused address no longer saves half the form or answers with an error 500.
+- Viewers no longer see an app's start, install, release and health commands (they carry passwords as often as the build command, which was already hidden).
+- The settings of v5's features (Vault, SOPS, OTLP, heartbeat, status page, replication, log shipping, edge) can't be overwritten through the generic settings API past their own checks.
+- Host jobs: a request with a missing field gets a 422 instead of an error 500; at most 50, and changes and runs are in Activity.
+- Changing a monitor, detaching a volume, unbinding a service, unpublishing from Tailscale/ngrok and deleting an app backup appear in Activity.
+- Restart says "Restarted" once the app has restarted, not on the first look. The Deploy tab follows a deploy started by a push or a queue live.
+
 ## v5.1.1
 
 Fixes from a review of the whole code base (docs/review-2026-11-27.md).

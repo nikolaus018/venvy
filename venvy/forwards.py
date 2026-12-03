@@ -25,6 +25,10 @@ _UDP_IDLE = 120.0
 
 
 async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, fid: int, key: str) -> None:
+    """One direction of a connection. When this side has said all it will
+    (EOF), the other side is told so by a half-close and the opposite
+    direction carries on: a client that sends its request and then shuts
+    its write side still gets the whole answer. A reset ends both."""
     try:
         while True:
             data = await reader.read(65536)
@@ -34,11 +38,13 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, fid:
             _counts[fid][key] += len(data)
             writer.write(data)
             await writer.drain()
+        if writer.can_write_eof():
+            writer.write_eof()
+            return
     except (ConnectionError, asyncio.CancelledError, OSError):
         pass
-    finally:
-        with contextlib.suppress(Exception):
-            writer.close()
+    with contextlib.suppress(Exception):
+        writer.close()
 
 
 async def _start_tcp(fwd: PortForward):
@@ -52,7 +58,12 @@ async def _start_tcp(fwd: PortForward):
         except Exception:
             cw.close()
             return
-        await asyncio.gather(_pipe(cr, uw, fid, "bytes_in"), _pipe(ur, cw, fid, "bytes_out"))
+        try:
+            await asyncio.gather(_pipe(cr, uw, fid, "bytes_in"), _pipe(ur, cw, fid, "bytes_out"))
+        finally:
+            for w in (uw, cw):
+                with contextlib.suppress(Exception):
+                    w.close()
 
     return await asyncio.start_server(handle, fwd.listen_host, fwd.listen_port, reuse_address=True)
 

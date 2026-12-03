@@ -643,13 +643,25 @@ def evaluate_alerts(avg: Dict[int, tuple], host_disk: float, apps: Dict[int, App
             continue
         over = d / 1048576 > app.disk_limit_mb
         key = ("disk", app.id)
+        stop_action = getattr(app, "disk_limit_action", "alert") == "stop"
         if over and key not in _alert_since:
             _alert_since[key] = time.monotonic()
-            stopping = getattr(app, "disk_limit_action", "alert") == "stop" and app.status == "running"
+            stopping = stop_action and app.status == "running"
             notify.emit("alert_fired", f"{app.name} is over its disk limit",
                         f"{d / 1048576:.0f} MB used of {app.disk_limit_mb} MB."
                         + (" It is being stopped (disk limit action: stop)." if stopping else ""), app.id, app.name, "error")
             if stopping:
+                _stop_for_disk(app.id)
+        elif over and stop_action and app.status == "running":
+            # Started again while still over the limit: "stop" holds for as
+            # long as it is over, not just the first time. Measured afresh
+            # first — the figure above may be from before files were removed.
+            d = dir_size(Path(app.app_dir))
+            _disk_cache[app.id] = (time.monotonic(), d)
+            if d / 1048576 > app.disk_limit_mb:
+                notify.emit("alert_fired", f"{app.name} is still over its disk limit",
+                            f"{d / 1048576:.0f} MB used of {app.disk_limit_mb} MB. It was started again and is "
+                            "being stopped (disk limit action: stop).", app.id, app.name, "error")
                 _stop_for_disk(app.id)
         elif not over and key in _alert_since:
             _alert_since.pop(key)

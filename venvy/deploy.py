@@ -1279,7 +1279,16 @@ async def _run_deploy_locked(app_id: int, by: str, trigger: str, target: Optiona
                             await _git(staged, log, ["checkout", "-f", "-B", app.git_branch, target.commit])
                         elif target is None and app.git_url:
                             await _checkout_remote(staged, log)
-                old_tree = await _stage_and_switch(app, log, fill)
+                try:
+                    old_tree = await _stage_and_switch(app, log, fill)
+                except BaseException:
+                    # Not switched: the live app still runs the old code. The
+                    # settings and workers the new code's venvy.toml / Procfile
+                    # brought in (applied before its build) go back with it.
+                    if spec_before is not None:
+                        with contextlib.suppress(Exception):
+                            await _spec_restore(app_id, spec_before, log)
+                    raise
                 app = _app(app_id) or app
             else:
                 try:

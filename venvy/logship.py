@@ -9,8 +9,8 @@ Targets (System → Logs), any number of them:
 
 Lines are queued and sent in batches by one background task; a target that
 is down drops what it can't take (counted, reported in System → Logs) rather
-than holding up the apps. Credentials (a Loki token, HTTP headers) are stored
-encrypted.
+than holding up the apps. Credentials (a bearer token, or a user name and
+password for basic auth) are stored encrypted.
 """
 import asyncio
 import contextlib
@@ -49,8 +49,8 @@ def load_targets() -> List[dict]:
 def masked() -> List[dict]:
     out = []
     for i, t in enumerate(load_targets()):
-        m = {k: v for k, v in t.items() if k not in ("token", "headers", "password")}
-        m["has_token"] = bool(t.get("token") or t.get("headers"))
+        m = {k: v for k, v in t.items() if k not in ("token", "password")}
+        m["has_token"] = bool(t.get("token") or t.get("password"))
         m["id"] = i
         m["stats"] = _stats.get(_tkey(t), {})
         out.append(m)

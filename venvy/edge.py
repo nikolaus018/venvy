@@ -91,10 +91,32 @@ def _write_private(path: Path, text: str) -> None:
         os.close(fd)
 
 
+_MANAGED_MARK = "# Managed by Venvy"
+
+
+def _release_caddyfile() -> bool:
+    """Take Venvy's Caddyfile out: the one from before Venvy wrote its own
+    goes back, or, without one, an empty configuration. Leaves a Caddyfile
+    that isn't Venvy's alone. True if it changed anything."""
+    try:
+        with open(CADDYFILE, encoding="utf-8", errors="replace") as f:
+            if not f.read(len(_MANAGED_MARK)) == _MANAGED_MARK:
+                return False
+    except OSError:
+        return False
+    before = CADDYFILE.with_name("Caddyfile.before-venvy")
+    if before.is_file() and not before.is_symlink():
+        shutil.copy2(before, CADDYFILE)
+        before.unlink(missing_ok=True)
+    else:
+        _write_private(CADDYFILE, "# Venvy's configuration was removed (System -> Network -> Caddy is off).\n")
+    return True
+
+
 async def apply_caddy(cfg: dict) -> dict:
     """Write the Caddyfile, validate it, reload Caddy. Raises RuntimeError."""
     caddy = _which("caddy")
-    if not caddy:
+    if not caddy and cfg.get("enabled"):
         raise RuntimeError("Caddy is not installed (installer: --with-caddy).")
     hosts = [h.strip().lower() for h in cfg.get("venvy_hosts", []) if h.strip()]
     for h in hosts:
@@ -106,6 +128,13 @@ async def apply_caddy(cfg: dict) -> dict:
     cfg = {"enabled": bool(cfg.get("enabled")), "email": email, "venvy_hosts": hosts}
     kv.put_json(CADDY_KEY, cfg)
     if not cfg["enabled"]:
+        # Off means Caddy no longer serves Venvy: the configuration Venvy wrote
+        # goes, and the one that was there before it comes back.
+        if await asyncio.to_thread(_release_caddyfile):
+            sc = _which("systemctl")
+            if sc:
+                await asyncio.to_thread(subprocess.run, [sc, "reload-or-restart", "caddy"], capture_output=True,
+                                        timeout=60)
         return caddy_status()
     text = caddyfile_text(cfg)
     tmp = CADDYFILE.with_name(".Caddyfile.venvy")
@@ -205,8 +234,10 @@ async def tailscale_follow_ports() -> None:
     from venvy.models import App
     pub = kv.get_json(TAILSCALE_KEY, {}) or {}
     for aid, v in list(pub.items()):
-        with Session(engine) as s:
-            a = s.get(App, int(aid))
+        def _load(i=int(aid)):
+            with Session(engine) as s:
+                return s.get(App, i)
+        a = await asyncio.to_thread(_load)
         if a is None:
             await tailscale_unpublish(int(aid))
         elif a.port and a.port != v.get("port"):
@@ -256,11 +287,19 @@ async def _run_ngrok(app_id: int, domain: str) -> None:
 
 
 async def ngrok_task() -> None:
-    """Keep one agent running per published app (restart with back-off)."""
+    """Keep one agent running per published app (restart with back-off), and
+    every half minute point Tailscale at the new port of a published app whose
+    port changed (it is moved when its port is taken at start)."""
     tasks: Dict[int, asyncio.Task] = {}
     backoff: Dict[int, float] = {}
+    last_ts = 0.0
     try:
         while True:
+            if time.monotonic() - last_ts >= 30:
+                last_ts = time.monotonic()
+                if kv.get_json(TAILSCALE_KEY, {}):
+                    with contextlib.suppress(Exception):
+                        await tailscale_follow_ports()
             want = {int(k): v for k, v in ngrok_apps().items()}
             for aid in [a for a in tasks if a not in want]:
                 p = _ngrok.get(aid)

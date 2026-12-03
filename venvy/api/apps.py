@@ -327,9 +327,10 @@ def list_apps(
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user),
 ):
-    # Apps belong to the instance, not to the logged-in user — every authenticated
-    # user sees every app (viewers are read-only; enforcement happens on the
-    # mutating routes below via require_operator).
+    # Apps belong to the instance, not to the user who made them. A user sees
+    # every app, or with all_apps off only the ones granted in AppAccess
+    # (visible_app_ids); viewers are read-only (require_operator on the
+    # mutating routes).
     apps = session.exec(select(App).order_by(App.name)).all()
     allowed = visible_app_ids(session, user)       # None: all of them
     if allowed is not None:
@@ -717,6 +718,7 @@ async def update_app(
     app_row = session.get(App, app_id)
     if not app_row:
         raise HTTPException(404)
+    old_port, old_manual_ports, old_domain = app_row.port, app_row.manual_ports, app_row.domain
     if req.name is not None:
         app_row.name = _clean_app_name(req.name)
     if req.start_on_boot is not None:
@@ -853,10 +855,14 @@ async def update_app(
             _audits.append((user.username, "app_domain_change", f"app '{app_row.name}' (id={app_id}): {new_domain or 'removed'}"))
         app_row.domain = new_domain
     # An app served on its own domain or a route proxies Host-matched traffic to
-    # its local port, so apply the same port ownership check as Cloudflare publishing.
+    # its local port, so apply the same port ownership check as Cloudflare
+    # publishing — when either of them changes. (The UI sends every field on
+    # each save: checking an unchanged domain and port again made saving a
+    # restart policy fail while something else briefly held the port.)
     from venvy.models import Route as _Route
-    port_changed = req.port is not None or req.manual_ports is not None
-    if app_row.port and ((app_row.domain and (req.domain is not None or port_changed)) or (port_changed and session.exec(
+    port_changed = app_row.port != old_port or app_row.manual_ports != old_manual_ports
+    domain_changed = app_row.domain != old_domain
+    if app_row.port and ((app_row.domain and (domain_changed or port_changed)) or (port_changed and session.exec(
             select(_Route).where(_Route.app_id == app_id, _Route.kind == "proxy")).first())):
         await _check_publish_port(session, app_row, app_row.port, request)
     if req.disk_limit_mb is not None:
@@ -1063,9 +1069,10 @@ async def _remove_app(session: Session, app_id: int, username: str) -> dict:
                 warnings.append(
                     "Cloudflare could not be updated, so " + ", ".join(sorted(published))
                     + f" still point(s) at this server — remove the route(s) in the Cloudflare dashboard. ({detail})")
-        for cf_route in cf_routes:
-            session.delete(cf_route)
-
+        # Everything slow happens before the first write below: once a row is
+        # deleted, SQLite's write lock is held until the commit, and every
+        # other writer (the supervisor, the metrics, other requests) waits on
+        # it — for as long as `docker image rm` took, up to a minute.
         app_dir_path = Path(app_row.app_dir)
         if await asyncio.to_thread(app_dir_path.exists):
             await asyncio.to_thread(shutil.rmtree, app_row.app_dir, ignore_errors=True)
@@ -1074,9 +1081,6 @@ async def _remove_app(session: Session, app_id: int, username: str) -> dict:
         forget_app_runtime(app_id)
         _package_locks.pop(app_id, None)
         _packages_cache.pop(app_id, None)
-        for model in (ScheduledJob, Release, EnvHistory, MetricSample, AppAccess, Route, PortForward,
-                      ServiceBinding, AppVolume):
-            session.exec(sql_delete(model).where(model.app_id == app_id))
         await asyncio.to_thread(appspec.remove_state, app_id)
         launcher.forget(app_id)
         if app_row.runtime == "docker" and not app_row.entrypoint:
@@ -1085,9 +1089,15 @@ async def _remove_app(session: Session, app_id: int, username: str) -> dict:
                     "docker", "image", "rm", "-f", runtimes.docker_image(app_id),
                     stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
                 await asyncio.wait_for(proc.wait(), 60)
-        session.exec(sql_delete(AlertRule).where(AlertRule.app_id == app_id))
         await asyncio.to_thread(deploy.forget_keys, app_id)
         monitor.forget_app(app_id)
+
+        # The rows, in one transaction with no await in it.
+        for cf_route in cf_routes:
+            session.delete(cf_route)
+        for model in (ScheduledJob, Release, EnvHistory, MetricSample, AppAccess, Route, PortForward,
+                      ServiceBinding, AppVolume, AlertRule):
+            session.exec(sql_delete(model).where(model.app_id == app_id))
         session.delete(app_row)
         session.commit()
         proxy.invalidate()
