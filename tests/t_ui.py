@@ -186,6 +186,16 @@ with server(repo, 55010, env={"VENVY_ALLOW_LOCAL_GIT": "1"}) as (base, data, srv
               pg.inner_text("#hostnames-list") + " | server: " + str(cl.status(a).get("domain")) + " | dirty: " + str(pg.evaluate("isSettingsDirty()")) + " | toast: " + pg.inner_text("#toast-container"))
         pg.click("#btn-app-menu"); pg.wait_for_timeout(200)
         check("the ⋯ menu has Rename, Duplicate and Delete", pg.is_visible("#app-menu") and all(w in pg.inner_text("#app-menu") for w in ("Rename", "Duplicate", "Delete")))
+        # Visible is not enough: inside the header's scrolling row of buttons the menu was cut
+        # off at the header's height, and opening it scrolled the buttons away.
+        reachable = pg.evaluate("""() => [...document.querySelectorAll('#app-menu [role=menuitem]')].filter(b => !b.closest('.hidden')).every(b => {
+            const r = b.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return r.height > 0 && r.bottom <= innerHeight && hit && b.contains(hit);
+        })""")
+        check("every item of the ⋯ menu can be clicked, none cut off", reachable)
+        check("opening the menu doesn't scroll the header's buttons away",
+              pg.evaluate("document.getElementById('btn-app-menu').parentElement.parentElement.scrollLeft") == 0)
         pg.keyboard.press("Escape"); pg.wait_for_timeout(200)
         check("Escape closes it", not pg.is_visible("#app-menu"))
         pg.click("#btn-app-menu"); pg.wait_for_timeout(200); pg.click("#app-menu >> text=Rename"); pg.wait_for_timeout(300)

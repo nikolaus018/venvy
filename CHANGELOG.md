@@ -5,6 +5,10 @@ the version it runs under System → Venvy → What's new, and the release on Gi
 uses the same text. Every release needs its section here: the release workflow
 stops without one.
 
+## v5.2.1
+
+- The app's ⋯ menu (Rename, Duplicate, Back up, Delete) opens in full under its button. It sat inside the header's row of buttons, which scrolls sideways on narrow screens: it was cut off at the header's height, so only its first item showed, and opening it scrolled Start, Stop and Open out of view. It closes when the page scrolls or the window is resized.
+
 ## v5.2.0
 
 Venvy is easier to find your way around: a home page with every app, apps straight from a Git repository, one way to save, and buttons that say what they do. From a review of the whole UI and code base (docs/review-2026-12-07.md).

@@ -117,10 +117,30 @@
             const btn = document.getElementById('btn-app-menu');
             if (!menu || !btn) return;
             const open = typeof force === 'boolean' ? force : menu.classList.contains('hidden');
+            if (open) _placeAppMenu();
             menu.classList.toggle('hidden', !open);
             btn.setAttribute('aria-expanded', String(open));
-            if (open) setTimeout(() => menu.querySelector('[role=menuitem]:not([disabled])')?.focus(), 0);
+            // preventScroll: focusing an item must not scroll the header's button row.
+            if (open) setTimeout(() => menu.querySelector('[role=menuitem]:not([disabled])')?.focus({ preventScroll: true }), 0);
         }
+        // The menu is fixed to the page, under its button: inside the header's
+        // row of buttons (which scrolls sideways on a phone) it was cut off at
+        // the header's height, and opening it scrolled the buttons away.
+        function _placeAppMenu() {
+            const menu = document.getElementById('app-menu');
+            const btn = document.getElementById('btn-app-menu');
+            if (!menu || !btn) return;
+            const r = btn.getBoundingClientRect();
+            menu.style.top = `${Math.round(r.bottom + 6)}px`;
+            menu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+        }
+        // It stays where it was put: anything that moves its button closes it.
+        const _closeAppMenuOnMove = (e) => {
+            const menu = document.getElementById('app-menu');
+            if (menu && !menu.classList.contains('hidden') && !(e.target instanceof Node && menu.contains(e.target))) toggleAppMenu(false);
+        };
+        window.addEventListener('resize', _closeAppMenuOnMove);
+        document.addEventListener('scroll', _closeAppMenuOnMove, true);
         document.addEventListener('click', (e) => {
             const menu = document.getElementById('app-menu');
             if (menu && !menu.classList.contains('hidden') && !e.target.closest('#app-menu, #btn-app-menu')) toggleAppMenu(false);
