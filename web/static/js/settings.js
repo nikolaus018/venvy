@@ -117,8 +117,8 @@
         }
 
         // ── Save indicator ───────────────────────────────────────────────────────
-        // Settings are saved by a card's Save button (saveSettings, one PUT with
-        // every changed field); this small indicator shows saving / saved / failed.
+        // Settings are saved from the bar at the bottom (saveSettings, one PUT with
+        // every changed field); this small indicator in it shows saving / saved / failed.
 
         let _autoSaveTimer = null;
 
@@ -250,16 +250,10 @@
             const portsStr = document.getElementById('setting-port').value.trim();
             const manualPorts = portsStr.split(/[\s,]+/).map(p => parseInt(p.trim(), 10)).filter(p => !isNaN(p) && p > 0);
             const entrypoint = document.getElementById('setting-entrypoint').value.trim();
-            const name = document.getElementById('setting-name').value.trim();
             const { memoryLimit, cpuLimit } = _readResourceLimits();
 
             if (portsStr && manualPorts.length === 0) {
                 showToast('Invalid ports format. Use comma-separated numbers.', 'warn'); return;
-            }
-            if (!name) {
-                showToast('The application needs a name.', 'warn');
-                document.getElementById('setting-name').focus();
-                return;
             }
             // The port box also shows a port that was only detected. Sending
             // that back would pin it as a manual port: detection stops, and
@@ -291,7 +285,6 @@
             const env = envState.vars;
 
             const body = {
-                name: name,
                 runtime: runtime,
                 restart_policy: policy,
                 start_on_boot: boot,
@@ -347,7 +340,6 @@
                     }
                 } catch (e) { }
                 document.getElementById('setting-port').value = portsDisplay;
-                document.getElementById('setting-name').value = activeApp.name || '';
                 document.getElementById('dash-title').innerText = activeApp.name;
                 document.title = `${activeApp.name} · Venvy`;
                 _cachedApps = _cachedApps.map(a => a.id === activeApp.id ? activeApp : a);
@@ -370,7 +362,7 @@
                 _showAutosave('saved');
                 checkSettingsDirty();
                 loadCfRouteStatus();
-                showToast('Settings saved successfully.', 'success');
+                showToast('Saved.', 'success', 2000);
             } catch (e) {
                 showToast('Network error: ' + e.message, 'error');
                 if (targetAppId === activeAppId) _showAutosave('error');
@@ -380,84 +372,117 @@
             }
         }
 
-        function checkSettingsDirty() {
-            if (!activeApp) return;
-            const runtime = document.getElementById('setting-runtime').value;
-            const policy = document.getElementById('setting-policy').value;
-            const boot = document.getElementById('setting-boot').checked;
-            const portsStr = document.getElementById('setting-port').value.trim();
-            const manualPorts = portsStr.split(/[\s,]+/).map(p => parseInt(p.trim(), 10)).filter(p => !isNaN(p) && p > 0);
-            const entrypoint = document.getElementById('setting-entrypoint').value.trim();
-            const name = document.getElementById('setting-name').value.trim();
+        // Which settings fields differ from what is saved: [element id, …].
+        // Each id says where the change is (the tab around it), for the
+        // markers on the tabs and the "Unsaved changes in …" bar.
+        function dirtySettingsFields() {
+            if (!activeApp) return [];
+            const out = [];
+            const val = id => document.getElementById(id);
+            const runtime = val('setting-runtime').value;
+            if (runtime !== (activeApp.runtime || 'python')) out.push('setting-runtime');
+            if (val('setting-policy').value !== activeApp.restart_policy) out.push('setting-policy');
+            if (val('setting-boot').checked !== activeApp.start_on_boot) out.push('setting-boot');
 
+            const portsStr = val('setting-port').value.trim();
+            const manualPorts = portsStr.split(/[\s,]+/).map(p => parseInt(p.trim(), 10)).filter(p => !isNaN(p) && p > 0);
             let currentManualPorts = [];
             try {
                 const parsed = JSON.parse(activeApp.manual_ports || '[]');
                 if (Array.isArray(parsed) && parsed.length > 0) currentManualPorts = parsed;
             } catch { }
-            if (currentManualPorts.length === 0 && activeApp.port) {
-                currentManualPorts = [activeApp.port];
-            }
-            const portsMatch = JSON.stringify(manualPorts) === JSON.stringify(currentManualPorts);
-
-            const envMatch = !envEditor.differsFrom(activeApp);
+            if (currentManualPorts.length === 0 && activeApp.port) currentManualPorts = [activeApp.port];
+            if (JSON.stringify(manualPorts) !== JSON.stringify(currentManualPorts)) out.push('setting-port');
 
             const fixedEntry = key => { const m = runtimeMeta(key); return m && m.entry === 'fixed' ? m.entry_default : null; };
             const currentEntryPoint = fixedEntry(activeApp.runtime) ?? fixedEntry(runtime) ?? (activeApp.entrypoint || '');
-            const normalizedEntry = fixedEntry(runtime) ?? entrypoint;
+            const normalizedEntry = fixedEntry(runtime) ?? val('setting-entrypoint').value.trim();
+            if (normalizedEntry !== currentEntryPoint) out.push('setting-entrypoint');
+            if (_getOpenUrlPref() !== (activeApp.url_source_pref || 'local')) out.push('setting-port');
 
             const { memoryLimit, cpuLimit } = _readResourceLimits();
+            if (memoryLimit !== (activeApp.memory_limit_mb ?? 0) || cpuLimit !== (activeApp.cpu_limit_percent ?? 0)) out.push('setting-memory-limit');
             const mon = _readMonitoringFields();
-            const monDirty = mon.healthcheck_path !== (activeApp.healthcheck_path || '')
-                || mon.health_interval !== (activeApp.health_interval ?? 30)
-                || mon.health_failures !== (activeApp.health_failures ?? 3)
-                || mon.health_restart !== (activeApp.health_restart ?? true)
-                || mon.domain !== (activeApp.domain || '')
-                || mon.disk_limit_mb !== (activeApp.disk_limit_mb ?? 0);
+            if (mon.healthcheck_path !== (activeApp.healthcheck_path || '')) out.push('setting-health-path');
+            if (mon.health_interval !== (activeApp.health_interval ?? 30)) out.push('setting-health-interval');
+            if (mon.health_failures !== (activeApp.health_failures ?? 3)) out.push('setting-health-failures');
+            if (mon.health_restart !== (activeApp.health_restart ?? true)) out.push('setting-health-restart');
+            if (mon.domain !== (activeApp.domain || '')) out.push('setting-domain');
+            if (mon.disk_limit_mb !== (activeApp.disk_limit_mb ?? 0)) out.push('setting-disk-limit');
+            if (envEditor.differsFrom(activeApp)) out.push('env-rows');
+            for (const key of Object.keys(formExtrasChanged())) out.push(`f-${key}`);
+            return [...new Set(out)];
+        }
 
-            const isDirty = (
-                name !== (activeApp.name || '').trim() ||
-                runtime !== (activeApp.runtime || 'python') ||
-                policy !== activeApp.restart_policy ||
-                boot !== activeApp.start_on_boot ||
-                !portsMatch ||
-                normalizedEntry !== currentEntryPoint ||
-                _getOpenUrlPref() !== (activeApp.url_source_pref || 'local') ||
-                memoryLimit !== (activeApp.memory_limit_mb ?? 0) ||
-                cpuLimit !== (activeApp.cpu_limit_percent ?? 0) ||
-                monDirty ||
-                !envMatch ||
-                Object.keys(formExtrasChanged()).length > 0
-            );
+        const _TAB_NAMES = { overview: 'Overview', deploy: 'Deploy', network: 'Network', config: 'Config', health: 'Health' };
+        function checkSettingsDirty() {
+            if (!activeApp) return;
+            const fields = dirtySettingsFields();
+            const isDirty = fields.length > 0;
+            // The tabs the changed fields are on.
+            const tabs = new Set();
+            for (const id of fields) {
+                const panel = document.getElementById(id)?.closest('.tab-content');
+                if (panel) tabs.add(panel.id.replace(/^tab-/, ''));
+            }
 
             const dot = document.getElementById('save-status-dot');
-            const btn = document.getElementById('settings-save-btn');
-            if (isDirty) {
-                dot.classList.remove('hidden');
-                btn.classList.add('pulse-active');
-                btn.classList.remove('btn-primary');
-                btn.classList.add('btn-orange');
-            } else {
-                dot.classList.add('hidden');
-                btn.classList.remove('pulse-active');
-                btn.classList.add('btn-primary');
-                btn.classList.remove('btn-orange');
+            const bar = document.getElementById('settings-save-bar');
+            dot.classList.toggle('hidden', !isDirty);
+            bar?.classList.toggle('hidden', !isDirty);
+            document.getElementById('dashboard')?.classList.toggle('has-save-bar', isDirty);
+            const where = document.getElementById('save-bar-where');
+            if (where) {
+                const names = [...tabs].map(t => _TAB_NAMES[t] || t);
+                where.textContent = names.length ? `Unsaved changes in ${names.join(', ')}` : 'Unsaved changes';
             }
-            // Unsaved work shows on the Save button and on every tab that has settings.
+            // Unsaved work shows on the tabs that hold it.
             document.querySelectorAll('.tab-btn').forEach(tabBtn => {
-                if (!SETTINGS_TABS.has(tabBtn.dataset.tab)) return;
+                const has = tabs.has(tabBtn.dataset.tab);
                 let mark = tabBtn.querySelector('.settings-dirty-dot');
-                if (isDirty && !mark) {
+                if (has && !mark) {
                     mark = document.createElement('span');
                     mark.className = 'settings-dirty-dot';
                     mark.setAttribute('aria-hidden', 'true');
                     mark.style.cssText = 'display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--amber);margin-left:5px;vertical-align:middle';
                     tabBtn.appendChild(mark);
-                } else if (!isDirty && mark) {
+                } else if (!has && mark) {
                     mark.remove();
                 }
             });
-            document.querySelectorAll('.settings-card-save').forEach(b => b.classList.toggle('btn-orange', isDirty));
+        }
+
+        // Throw the unsaved changes away: the fields show what is saved again.
+        function discardSettings() {
+            if (!activeApp) return;
+            document.getElementById('save-status-dot')?.classList.add('hidden');
+            _tempOpenUrlPref = null;
+            _renderDashboard(activeApp);
+            if (currentTab === 'network' && typeof loadHosting === 'function') loadHosting('network');
+            checkSettingsDirty();
+        }
+
+        // Rename from the ⋯ menu: the name alone, nothing else that is unsaved.
+        async function renameApp() {
+            if (!activeApp) return;
+            const appId = activeAppId;
+            const name = await promptDialog({
+                title: 'Rename application', label: 'Name', value: activeApp.name || '', confirmLabel: 'Rename',
+            });
+            if (name == null) return;
+            const clean = name.trim();
+            if (!clean || clean === activeApp.name) return;
+            const r = await apiJson('PUT', `/apps/${appId}`, { name: clean });
+            if (!r.ok) { showToast(r.error, 'error'); return; }
+            _cachedApps = _cachedApps.map(a => a.id === appId ? { ...a, name: r.data.name } : a);
+            _lastAppListHash = '';
+            renderAppList(_cachedApps);
+            if (appId === activeAppId) {
+                activeApp = { ...activeApp, name: r.data.name };
+                document.getElementById('dash-title').innerText = r.data.name;
+                document.title = `${r.data.name} · Venvy`;
+            }
+            showToast(`Renamed to ${r.data.name}.`, 'success', 2000);
         }
 
         let _settingsWired = false;
@@ -469,7 +494,7 @@
             });
             ['setting-health-restart'].forEach(id => document.getElementById(id)?.addEventListener('change', checkSettingsDirty));
             ['setting-health-path', 'setting-health-interval', 'setting-health-failures', 'setting-domain', 'setting-disk-limit',
-             'setting-name', 'setting-entrypoint', 'setting-port', 'setting-memory-limit', 'setting-cpu-limit'].forEach(id => {
+             'setting-entrypoint', 'setting-port', 'setting-memory-limit', 'setting-cpu-limit'].forEach(id => {
                 document.getElementById(id)?.addEventListener('input', checkSettingsDirty);
             });
         }

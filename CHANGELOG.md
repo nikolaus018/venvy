@@ -5,6 +5,23 @@ the version it runs under System → Venvy → What's new, and the release on Gi
 uses the same text. Every release needs its section here: the release workflow
 stops without one.
 
+## v5.2.0
+
+Venvy is easier to find your way around: a home page with every app, apps straight from a Git repository, one way to save, and buttons that say what they do. From a review of the whole UI and code base (docs/review-2026-12-07.md).
+
+- **Home.** After signing in you see every application as a card: its status, where it is reached, its runtime, CPU and memory, its last deploy, and Start or Restart and Open. **All applications** in the sidebar (or the Venvy name, or the back button) brings you back to it. With no apps yet it says how to host the first one.
+- **New application from a Git repository.** The dialog asks where the code is: a Git repository (address, branch, an access token for a private one) or uploaded files. From a repository the app is created, deployed and started in one go, and its Deploy tab shows the log. An ssh address gets its deploy key straight away. A repository address, branch or token that is refused is reported before anything is created. The API takes the same: `git_url`, `git_branch` and `git_token` on `POST /api/apps/upload`.
+- **Keep it running**, on by default for new apps: restarted after a crash and started when the server boots. Apps used to be created with neither.
+- **One way to save.** While a setting is changed and not saved, a bar at the bottom says on which tabs ("Unsaved changes in Health, Network") with **Discard** and **Save changes**. The Save in the tab bar and the Save buttons of those cards are gone (they all saved every tab's changes at once). The amber dot is only on the tabs that have a change.
+- **Start, Restart and Stop** in the app's header are labelled, and only the ones that apply are shown.
+- **Rename** is in the app's ⋯ menu and changes the name only; the name card left the Overview.
+- A new app's **Overview** lists the steps left: add the code, start it, put it online.
+- The **Deploy tab** reads top to bottom: deploy, source, build and run, deploy on push, releases. Without a repository its button is **Rebuild** and says what that does.
+- The Overview follows the app: a crash, a start from elsewhere or a deploy from a push shows without opening it again.
+- Signing out stops the page's background requests first (they asked the server once more without a session).
+- Saving an app's settings with a new domain or port no longer holds every other change to the database up while the port is checked.
+- **Users** sits next to System at the bottom of the sidebar.
+
 ## v5.1.2
 
 Fixes from a review of the whole code base (docs/review-2026-12-03.md).

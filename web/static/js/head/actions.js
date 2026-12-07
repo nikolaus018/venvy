@@ -58,6 +58,8 @@
         'toggleSidebar', 'triggerPwaInstall', 'unpublishCfRoute',
         'updateCfHostnamePreview', 'uploadBackupFile', 'uploadFile',
         'hostingAction', 'platformAction', 'toggleAppMenu', 'scrollToCard', 'onCodeTabKey',
+        'goHome', 'homeControl', 'homeOpen', 'openCreateApp', 'setCreateSource', 'renameApp',
+        'discardSettings',
         'showHostnameEditor', 'checkSettingsDirty', 'systemSection',
     ]);
     const parsed = new Map();

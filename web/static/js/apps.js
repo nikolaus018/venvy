@@ -28,6 +28,8 @@
                 _cachedApps = apps;
                 _lastAppListHash = '';
                 renderAppList(apps);
+                _lastHomeHash = '';
+                renderHome(apps);
                 // Seed crash tracking so we don't alert on apps that were already
                 // down before this session started.
                 apps.forEach(a => { if (!(a.id in _lastKnownStatus)) _lastKnownStatus[a.id] = appStatus(a); });
@@ -49,7 +51,6 @@
 
         let _lastAppListHash = '';
         let _appFilter = '';
-        let _emptyFallbackDone = false;
         // Highlights the matched substring so it's obvious why a row survived the filter.
         function _highlight(name, needle) {
             const safe = escapeHtml(name);
@@ -64,6 +65,7 @@
         function renderAppList(apps) {
             // Workers and replicas are shown in their app's Deploy tab (Processes), not as apps of their own.
             apps = apps.filter(a => !a.parent_app_id);
+            document.getElementById('home-nav-btn')?.classList.toggle('active', activeAppId == null && !_isSystemViewActive());
             const needle = _appFilter.trim().toLowerCase();
             const shown = needle ? apps.filter(a => (a.name || '').toLowerCase().includes(needle)) : apps;
 
@@ -97,14 +99,8 @@
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" style="color:var(--text3)"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
                 </div>
                 <p class="text-xs font-medium" style="color:var(--text3)">No applications yet</p>
-                <p class="text-xs mt-1" style="color:var(--text3);opacity:.7">Use <strong style="color:var(--text3)">New Application</strong> to create one</p>
+                <p class="text-xs mt-1" style="color:var(--text3);opacity:.7">Use <strong style="color:var(--text3)">New application</strong> to create one</p>
             </div>`;
-                // With nothing to show, System is the only useful landing view —
-                // but only offer it once, and never over a selected app.
-                if (!activeAppId && !_emptyFallbackDone) {
-                    _emptyFallbackDone = true;
-                    openSystemView();
-                }
                 return;
             }
 
@@ -133,6 +129,137 @@
                     ${m.crashed ? '<span class="text-[9px] font-black uppercase tracking-wider shrink-0" style="color:var(--red)">crashed</span>' : ''}
                 </button>`;
             }).join('');
+        }
+
+        // ── Home: every application at a glance ─────────────────────────────────
+        // Shown whenever no app is open (after sign-in, Venvy in the sidebar,
+        // or the back button to #/). Re-painted by the poll while visible.
+        function _isHomeVisible() {
+            const el = document.getElementById('empty-state');
+            return !!el && !el.classList.contains('hidden');
+        }
+
+        let _lastHomeHash = '';
+        function renderHome(apps = _cachedApps) {
+            if (!_isHomeVisible()) return;
+            apps = (apps || []).filter(a => !a.parent_app_id);
+            const grid = document.getElementById('home-grid');
+            const welcome = document.getElementById('home-welcome');
+            const summary = document.getElementById('home-summary');
+            if (!grid || !welcome) return;
+            const hash = apps.map(a => [a.id, a.name, a.status, a.crashed, a.port, a.domain, a.external_url, a.local_url,
+                a.last_deploy_status, a.last_deploy_at, a.health?.status, Math.round(a.metrics?.cpu || 0),
+                Math.round((a.metrics?.memory || 0) / 1048576)].join(':')).join('|') + '|' + (currentUser?.role || '') + '|' + RUNTIMES.length;
+            if (hash === _lastHomeHash) return;
+            _lastHomeHash = hash;
+
+            welcome.classList.toggle('hidden', apps.length > 0 || !_appsEverLoaded);
+            grid.classList.toggle('hidden', apps.length === 0);
+            const viewer = currentUser?.role === 'viewer';
+            document.getElementById('home-welcome-viewer')?.classList.toggle('hidden', !viewer);
+            if (!apps.length) {
+                grid.innerHTML = '';
+                summary.textContent = _appsEverLoaded ? 'No applications yet.' : 'Loading…';
+                return;
+            }
+            const count = (pred) => apps.filter(pred).length;
+            const running = count(a => a.status === 'running');
+            const crashed = count(a => statusMeta(appStatus(a)).crashed);
+            const parts = [`${apps.length} application${apps.length === 1 ? '' : 's'}`, `${running} running`];
+            if (crashed) parts.push(`${crashed} crashed`);
+            summary.textContent = parts.join(' · ');
+
+            const H = (x) => escapeHtml(x == null ? '' : String(x));
+            grid.innerHTML = apps.map(app => {
+                const st = appStatus(app);
+                const m = statusMeta(st);
+                const isRunning = app.status === 'running';
+                const busy = ['starting', 'stopping', 'restarting', 'installing'].includes(app.status);
+                const runtime = (typeof runtimeMeta === 'function' && runtimeMeta(app.runtime)?.label) || app.runtime || '';
+                const url = _homeUrl(app);
+                const where = url ? `<span class="mono truncate" style="color:var(--text2)">${H(url.replace(/^https?:\/\//, ''))}</span>`
+                    : `<span style="color:var(--text3)">${isRunning ? 'no address yet' : 'not running'}</span>`;
+                const usage = isRunning && app.metrics
+                    ? `${(app.metrics.cpu ?? 0).toFixed(1)}% CPU · ${fmtBytes(app.metrics.memory || 0)}` : '';
+                const health = isRunning && app.health?.status && app.health.status !== 'healthy'
+                    ? `<span class="${_BADGE_BASE}status-error">${H(app.health.status)}</span>` : '';
+                const deploy = app.last_deploy_status
+                    ? `Deployed ${H(fmtAgo(app.last_deploy_at))}${app.last_deploy_status !== 'ok' ? ` · <span style="color:var(--red)">${H(app.last_deploy_status)}</span>` : ''}`
+                    : '';
+                const action = viewer || busy ? ''
+                    : isRunning
+                        ? `<button type="button" data-on-click="homeControl(${app.id}, 'restart')" class="btn-ghost px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5" title="Restart ${H(app.name)}"><i data-feather="refresh-cw" class="w-3.5 h-3.5"></i> Restart</button>`
+                        : `<button type="button" data-on-click="homeControl(${app.id}, 'start')" class="btn-ghost px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5" style="color:var(--green)" title="Start ${H(app.name)}"><i data-feather="play" class="w-3.5 h-3.5"></i> Start</button>`;
+                const open = url && isRunning
+                    ? `<button type="button" data-on-click="homeOpen(${app.id})" class="btn-ghost px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5" title="Open ${H(url)}">Open <i data-feather="external-link" class="w-3 h-3"></i></button>` : '';
+                return `<div class="card home-card flex flex-col" data-app-id="${app.id}">
+                    <button type="button" data-on-click="selectApp(${app.id})" class="text-left p-4 pb-3 flex-1 rounded-t-xl home-card-main flex flex-col justify-start" aria-label="Open ${H(app.name)} — ${H(m.label)}">
+                        <div class="w-full flex items-center justify-between gap-2 mb-2">
+                            <span class="font-semibold truncate" style="color:var(--text)">${H(app.name)}</span>
+                            <span class="${_BADGE_BASE + m.cls} shrink-0">${H(m.label)}</span>
+                        </div>
+                        <div class="w-full text-xs space-y-1" style="color:var(--text3)">
+                            <div class="flex items-center gap-1.5 min-w-0"><i data-feather="globe" class="w-3 h-3 shrink-0"></i>${where}</div>
+                            <div class="flex items-center gap-2 flex-wrap"><span>${H(runtime)}</span>${usage ? `<span>· ${H(usage)}</span>` : ''}${health}</div>
+                            ${deploy ? `<div>${deploy}</div>` : ''}
+                        </div>
+                    </button>
+                    ${action || open ? `<div class="flex items-center gap-1.5 px-3 pb-3">${action}<span class="flex-1"></span>${open}</div>` : ''}
+                </div>`;
+            }).join('');
+            if (window.feather) feather.replace();
+        }
+
+        // Where the app is reached, best first: its domain, its public URL, its port.
+        function _homeUrl(app) {
+            if (app.domain) return (/^https?:/.test(app.domain) ? '' : 'http://') + app.domain;
+            return app.external_url || (app.status === 'running' ? app.local_url : '') || '';
+        }
+
+        function homeOpen(id) {
+            const app = _cachedApps.find(a => a.id === id);
+            if (!app) return;
+            const url = _homeUrl(app);
+            if (url) window.open(url, '_blank', 'noopener,noreferrer');
+        }
+
+        async function homeControl(id, action) {
+            const app = _cachedApps.find(a => a.id === id);
+            try {
+                const res = await fetch(`${API}/apps/${id}/control?action=${encodeURIComponent(action)}`, { method: 'POST' });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+                showToast(`${action === 'start' ? 'Starting' : 'Restarting'} ${app?.name || 'the app'}…`, 'info', 2500);
+            } catch (e) {
+                showToast(`Could not ${action} ${app?.name || 'the app'}: ${e.message}`, 'error');
+            }
+        }
+
+        // Back to the list of applications (Venvy in the sidebar, or #/).
+        async function goHome() {
+            if (activeAppId != null && (isSettingsDirty() || _editorDirty)) {
+                const leave = await confirmDialog({
+                    title: 'Discard unsaved changes?', sub: activeApp?.name || '',
+                    body: 'You have changes that have not been saved. Leaving this application discards them.',
+                    confirmLabel: 'Discard & leave', cancelLabel: 'Stay here', danger: true, icon: 'alert-triangle',
+                });
+                if (!leave) { syncHash(); return; }
+            }
+            if (_isSystemViewActive()) {
+                document.getElementById('system-view').classList.add('hidden');
+                document.getElementById('system-nav-btn').classList.remove('active');
+            }
+            if (activeAppId != null) deselectApp();
+            else {
+                document.getElementById('dashboard').classList.add('hidden');
+                document.getElementById('empty-state').classList.remove('hidden');
+                document.title = 'Venvy';
+                syncHash();
+                renderAppList(_cachedApps);
+            }
+            _lastHomeHash = '';
+            renderHome();
+            if (window.innerWidth < 768) closeSidebar();
         }
 
         // ── Sidebar filter ───────────────────────────────────────────────────────
@@ -330,8 +457,10 @@
             // Switching apps overwrites the Settings form and closes the open
             // file — confirm before losing edits in either.
             if (activeAppId != null && id !== activeAppId && (isSettingsDirty() || _editorDirty)) {
-                const what = isSettingsDirty() && _editorDirty ? 'Settings and in the open file'
-                    : isSettingsDirty() ? 'Settings' : 'the open file';
+                const where = (document.getElementById('save-bar-where')?.textContent || '').replace(/^Unsaved changes in /, '');
+                const settings = where && where !== 'Unsaved changes' ? `the settings (${where})` : 'the settings';
+                const what = isSettingsDirty() && _editorDirty ? `${settings} and in the open file`
+                    : isSettingsDirty() ? settings : 'the open file';
                 const leave = await confirmDialog({
                     title: 'Discard unsaved changes?',
                     sub: activeApp?.name || '',
@@ -464,6 +593,8 @@
             }
             syncHash();
             renderAppList(_cachedApps);
+            _lastHomeHash = '';
+            renderHome();
             if (message) showToast(message, 'warn', 6000);
         }
 
@@ -500,7 +631,6 @@
                 document.getElementById('setting-health-restart').checked = app.health_restart ?? true;
                 document.getElementById('setting-domain').value = app.domain || '';
                 document.getElementById('setting-disk-limit').value = app.disk_limit_mb ?? '';
-                document.getElementById('setting-name').value = app.name || '';
                 if (document.getElementById('setting-runtime')) {
                     document.getElementById('setting-runtime').value = app.runtime || 'python';
                 }
@@ -539,17 +669,21 @@
         let _controlsBusy = false;
         function updateControlButtons(app) {
             if (_controlsBusy) return;
-            const running = app?.status === 'running';
+            const st = app?.status;
+            const up = st === 'running' || st === 'starting' || st === 'restarting';
+            const busy = st === 'starting' || st === 'stopping' || st === 'restarting' || st === 'installing';
             const crashed = statusMeta(appStatus(app)).crashed;
-            const set = (id, disabled, title) => {
+            // Only what applies now: Start for a stopped app, Restart and Stop for a running one.
+            const set = (id, shown, disabled, title) => {
                 const b = document.getElementById(id);
                 if (!b) return;
+                b.classList.toggle('ctl-hidden', !shown);
                 b.disabled = !!disabled;
                 b.title = title;
             };
-            set('btn-start', running, running ? 'Already running' : (crashed ? 'Start again after the crash' : 'Start'));
-            set('btn-restart', !running, running ? 'Restart' : 'Not running');
-            set('btn-stop', !running, running ? 'Stop' : 'Not running');
+            set('btn-start', !up && st !== 'stopping', busy, crashed ? 'Start again after the crash' : busy ? 'Busy…' : 'Start');
+            set('btn-restart', up, busy, busy ? 'Busy…' : 'Restart');
+            set('btn-stop', up || st === 'stopping', st === 'stopping', st === 'stopping' ? 'Stopping…' : 'Stop');
         }
 
         // ── Control App ──────────────────────────────────────────────────────────
@@ -575,7 +709,7 @@
             if (btn) {
                 _controlsBusy = true;
                 btn.disabled = true;
-                btn.innerHTML = '<i data-feather="loader" class="w-4 h-4 animate-spin"></i>';
+                btn.innerHTML = `<i data-feather="loader" class="w-4 h-4 animate-spin"></i><span>${{ start: 'Starting…', stop: 'Stopping…', restart: 'Restarting…' }[action] || '…'}</span>`;
                 _featherReplace();
             }
             announce(`${action} requested`);

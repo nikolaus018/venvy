@@ -28,7 +28,8 @@
                     });
                 });
             }
-            if (canOperate) cmds.push({ icon: 'plus', label: 'New application', run: () => openModal('create-app-modal') });
+            if (canOperate) cmds.push({ icon: 'plus', label: 'New application', run: () => openCreateApp() });
+            cmds.push({ icon: 'grid', label: 'All applications', run: () => goHome() });
             cmds.push({ icon: 'monitor', label: 'System overview', run: () => openSystemView(true) });
             if (currentUser?.role === 'admin') {
                 cmds.push({ icon: 'users', label: 'Manage users', run: () => openUsersModal() });

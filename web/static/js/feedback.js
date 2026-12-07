@@ -124,6 +124,7 @@
             if (_confirmPending) _confirmResolve(false);
             return new Promise(resolve => {
                 _confirmPending = resolve;
+                document.getElementById('confirm-modal-input')?.classList.add('hidden');
                 document.getElementById('confirm-modal-title').textContent = title;
                 document.getElementById('confirm-modal-sub').textContent = sub;
                 document.getElementById('confirm-modal-body').textContent = body || '';
@@ -145,6 +146,19 @@
                 const initial = danger ? document.getElementById('confirm-modal-cancel') : ok;
                 setTimeout(() => initial.focus(), 60);
             });
+        }
+
+        // confirmDialog with a text field: resolves to its text, or null when cancelled.
+        async function promptDialog({ title, label = '', value = '', sub = '', confirmLabel = 'OK' }) {
+            const done = confirmDialog({ title, sub, body: '', confirmLabel, icon: 'edit-2' });
+            const inp = document.getElementById('confirm-modal-input');
+            inp.value = value;
+            inp.setAttribute('aria-label', label || title);
+            inp.classList.remove('hidden');
+            setTimeout(() => { inp.focus(); inp.select(); }, 80);
+            const ok = await done;
+            inp.classList.add('hidden');
+            return ok ? inp.value : null;
         }
 
         // ── App status presentation ──────────────────────────────────────────────

@@ -147,6 +147,7 @@
             if (_editorDirty) { _reauthUser = currentUser?.username || ''; _termAppId = null; }
             else if (typeof deselectApp === 'function') deselectApp();
             if (window._controlPollTimer) { clearInterval(window._controlPollTimer); window._controlPollTimer = null; }
+            if (_portPollTimer) { clearInterval(_portPollTimer); _portPollTimer = null; }
             setAuthKey(null);
             document.getElementById('admin-users-btn')?.classList.add('hidden');
             // Reset login form to clean state and wipe any sensitive input values
@@ -267,6 +268,13 @@
             }
         };
         async function logout() {
+            // Nothing may ask the server for anything once the session is
+            // gone: the app list poll, a wait for a port or for a start.
+            if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+            if (_portPollTimer) { clearInterval(_portPollTimer); _portPollTimer = null; }
+            if (window._controlPollTimer) { clearInterval(window._controlPollTimer); window._controlPollTimer = null; }
+            if (logInterval) { clearInterval(logInterval); logInterval = null; }
+            if (typeof stopDeployPolling === 'function') stopDeployPolling();
             // Drop the local key even if the request fails (offline, server
             // down): otherwise "Sign out" threw, did nothing, and left the
             // browser signed in.

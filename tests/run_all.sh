@@ -30,6 +30,7 @@ run login_timing "$PYB" t_timing.py "$R"
     run review_unit "$PYB" t_review_unit.py "$R"
     run review_2711 "$PYB" t_review_2711.py "$R"
     run review_0312_unit "$PYB" t_review_0312_unit.py "$R"
+    run review_0712_unit "$PYB" t_review_0712_unit.py "$R"
     run platform "$PYB" t_platform.py "$R"
 ) &
 (
@@ -38,6 +39,7 @@ run login_timing "$PYB" t_timing.py "$R"
     run review_fixes "$PYB" t_review_fixes.py "$R"
     run review_2611 "$PYB" t_review_2611.py "$R"
     run review_0312 "$PYB" t_review_0312.py "$R"
+    run review_0712 "$PYB" t_review_0712.py "$R"
     # Browser pass; needs `pip install playwright` and an installed Google Chrome.
     if "$PYB" -c "import playwright" 2>/dev/null; then
         run ui "$PYB" t_ui.py "$R"

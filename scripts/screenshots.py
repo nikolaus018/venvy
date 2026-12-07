@@ -216,6 +216,7 @@ def main() -> None:
 
                 ctx, pg = signed_in(viewport={"width": 1440, "height": 900}, device_scale_factor=2, color_scheme="dark")
                 pg.evaluate("setTheme('dark')")
+                shot(pg, "home", 1500)
                 open_app(pg, shop, "terminal")
                 pg.wait_for_function("window.term && termSocket && termSocket.readyState === 1", timeout=15000)
                 type_commands(pg, terminal)

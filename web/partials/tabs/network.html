@@ -58,8 +58,6 @@
                                     </div>
                                 </details>
                                 <div id="netx-mount" class="grid grid-cols-1 gap-2"></div>
-                                <div class="flex justify-end pt-1"><button data-on-click="saveSettings()" data-requires-operator
-                                        class="btn-primary px-4 py-2 text-xs font-bold settings-card-save">Save</button></div>
                             </div>
                             <div class="card p-5 space-y-4" id="hostnames-card">
                                 <h3 class="text-sm font-semibold flex items-center gap-2" style="color:var(--text)">
@@ -83,8 +81,6 @@
                                             <input id="setting-domain" type="text" class="inp w-full px-3.5 py-2.5 text-sm mono" placeholder="app.example.com  (blank = none)" autocomplete="off" spellcheck="false">
                                             <p class="text-xs mt-1" style="color:var(--text3)">Requests that reach Venvy's port with this hostname go to the app, without Venvy's login. Point the name at this server (or at a tunnel or TLS proxy in front of it) — Venvy itself does not do TLS.</p>
                                         </div>
-                                        <div class="flex justify-end"><button data-on-click="saveSettings()" data-requires-operator
-                                            class="btn-primary px-4 py-2 text-xs font-bold settings-card-save">Save</button></div>
                                     </div>
                                     <div id="host-ed-route" class="hidden"><div id="route-form-mount"></div></div>
                                 </div>

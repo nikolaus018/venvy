@@ -9,7 +9,7 @@
         const CODE_PANES = ['terminal', 'files', 'packages'];
         const TABS = [...MAIN_TABS, ...CODE_PANES];
         const TAB_ALIASES = { settings: 'overview', hosting: 'deploy' };
-        // Tabs that hold the app's settings form (Save in the tab bar).
+        // Tabs that hold the app's settings form (saved together from the bar at the bottom).
         const SETTINGS_TABS = new Set(['overview', 'deploy', 'network', 'config', 'health']);
         let currentTab = 'overview';
         let _codePane = null;     // the Code pane last open
@@ -96,13 +96,8 @@
             if (tab === 'config' || tab === 'data') loadHosting(tab);
             if (tab === 'overview') { loadUsage(); renderOverview(activeApp); }
             if (tab === 'terminal' && window.term && window.fitAddon) setTimeout(_termFit, 100);
-            const saveBox = document.getElementById('settings-save-container');
-            const withSave = SETTINGS_TABS.has(tab);
-            saveBox.classList.toggle('hidden', !withSave);
-            saveBox.classList.toggle('flex', withSave);
-            if (withSave) checkSettingsDirty();
-            // Keep the active tab visible in the horizontal scroller on mobile, after the
-            // Save button has (or hasn't) taken its share of the row.
+            checkSettingsDirty();
+            // Keep the active tab visible in the horizontal scroller on mobile.
             if (btn) btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
             if (!opts.silent) syncHash();
         }

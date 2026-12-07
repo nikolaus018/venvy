@@ -25,17 +25,17 @@
                         class="flex items-center justify-between md:justify-end gap-2 w-full md:w-auto overflow-x-auto pb-1 md:pb-0 scrollbar-hide">
                         <div class="flex gap-1.5">
                             <button data-on-click="controlApp('start')" id="btn-start" data-requires-operator
-                                class="p-2 rounded-lg transition disabled:opacity-40 active:scale-95"
+                                class="ctl-btn h-9 px-3.5 rounded-xl flex items-center gap-2 text-sm font-semibold transition disabled:opacity-40 active:scale-95"
                                 style="background:var(--green-dim);color:var(--green);border:1px solid var(--green-border)"
-                                title="Start"><i data-feather="play" class="w-4 h-4"></i></button>
+                                title="Start"><i data-feather="play" class="w-4 h-4"></i><span>Start</span></button>
                             <button data-on-click="controlApp('restart')" id="btn-restart" data-requires-operator
-                                class="p-2 rounded-lg transition disabled:opacity-40 active:scale-95"
-                                style="background:var(--amber-dim);color:var(--amber);border:1px solid var(--amber-border)"
-                                title="Restart"><i data-feather="refresh-cw" class="w-4 h-4"></i></button>
+                                class="ctl-btn h-9 px-3.5 rounded-xl flex items-center gap-2 text-sm font-semibold transition disabled:opacity-40 active:scale-95"
+                                style="background:var(--surface3);color:var(--text2);border:1px solid var(--border2)"
+                                title="Restart"><i data-feather="refresh-cw" class="w-4 h-4"></i><span>Restart</span></button>
                             <button data-on-click="controlApp('stop')" id="btn-stop" data-requires-operator
-                                class="p-2 rounded-lg transition disabled:opacity-40 active:scale-95"
-                                style="background:var(--red-dim);color:var(--red);border:1px solid var(--red-border)"
-                                title="Stop"><i data-feather="square" class="w-4 h-4"></i></button>
+                                class="ctl-btn h-9 px-3.5 rounded-xl flex items-center gap-2 text-sm font-semibold transition disabled:opacity-40 active:scale-95"
+                                style="background:var(--surface3);color:var(--text2);border:1px solid var(--border2)"
+                                title="Stop"><i data-feather="square" class="w-4 h-4"></i><span>Stop</span></button>
                         </div>
                         <div class="w-px h-5 mx-1 hidden md:block" style="background:var(--border)"></div>
                         <button data-on-click="openExternal()" id="btn-open"
@@ -52,6 +52,9 @@
                             </button>
                             <div id="app-menu" role="menu" class="hidden absolute right-0 top-11 z-40 w-56 rounded-xl p-1.5 shadow-xl"
                                 style="background:var(--surface);border:1px solid var(--border2)">
+                                <button role="menuitem" data-requires-operator data-on-click="toggleAppMenu(); renameApp()"
+                                    class="w-full text-left px-3 py-2 rounded-lg text-sm flex items-center gap-2" style="color:var(--text)">
+                                    <i data-feather="edit-2" class="w-4 h-4"></i> Rename…</button>
                                 <button role="menuitem" data-requires-operator data-on-click="toggleAppMenu(); duplicateApp()"
                                     class="w-full text-left px-3 py-2 rounded-lg text-sm flex items-center gap-2" style="color:var(--text)">
                                     <i data-feather="copy" class="w-4 h-4"></i> Duplicate…</button>
@@ -102,28 +105,6 @@
                             title="Jobs (9)" data-on-click="switchTab('jobs')">Jobs</button>
                     </div>
 
-                    <!-- Save button of the app's settings (on the tabs that have some) — outside the scroller so it is always reachable -->
-                    <div id="settings-save-container" class="hidden items-center px-3 shrink-0 h-[44px]">
-                        <!-- Auto-save status indicator -->
-                        <div id="autosave-indicator" class="hidden flex items-center gap-1.5 mr-2"
-                            style="color:var(--text3)">
-                            <svg id="autosave-spinner" class="hidden w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24"
-                                fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M21 12a9 9 0 11-6.219-8.56" />
-                            </svg>
-                            <svg id="autosave-check" class="hidden w-3.5 h-3.5" fill="none" stroke="var(--green)"
-                                viewBox="0 0 24 24" stroke-width="2.5">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                            </svg>
-                            <span id="autosave-text" class="text-xs font-medium"></span>
-                        </div>
-                        <button id="settings-save-btn" data-on-click="saveSettings()" data-requires-operator
-                            class="btn-primary px-4 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-2 active:scale-95 disabled:opacity-50">
-                            <span id="save-status-dot"
-                                class="w-1.5 h-1.5 rounded-full bg-orange-500 hidden animate-pulse"></span>
-                            <span id="save-btn-text">Save</span>
-                        </button>
-                    </div>
                 </div>
 
                 <!-- Code: Terminal, Files and Packages, one row below the tabs -->
@@ -140,6 +121,29 @@
 
                 <!-- Tab Content -->
                 <div class="flex-1 overflow-hidden relative" style="background:var(--bg)">
+
+                    <!-- Unsaved settings: shown on every tab while any setting differs from what is saved -->
+                    <div id="settings-save-bar" class="hidden flex items-center gap-3 pl-4 pr-2 py-2" role="region" aria-label="Unsaved changes">
+                        <span id="save-status-dot" class="w-2 h-2 rounded-full shrink-0 hidden" style="background:var(--amber)"></span>
+                        <span id="save-bar-where" class="text-sm font-medium truncate" style="color:var(--text)" aria-live="polite">Unsaved changes</span>
+                        <div id="autosave-indicator" class="hidden flex items-center gap-1.5" style="color:var(--text3)">
+                            <svg id="autosave-spinner" class="hidden w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 12a9 9 0 11-6.219-8.56" />
+                            </svg>
+                            <svg id="autosave-check" class="hidden w-3.5 h-3.5" fill="none" stroke="var(--green)"
+                                viewBox="0 0 24 24" stroke-width="2.5">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                            </svg>
+                            <span id="autosave-text" class="text-xs font-medium"></span>
+                        </div>
+                        <button data-on-click="discardSettings()" data-requires-operator id="settings-discard-btn"
+                            class="btn-ghost px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0">Discard</button>
+                        <button id="settings-save-btn" data-on-click="saveSettings()" data-requires-operator
+                            class="btn-primary px-4 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-2 active:scale-95 disabled:opacity-50 shrink-0">
+                            <span id="save-btn-text">Save changes</span>
+                        </button>
+                    </div>
 
                     <!-- include: partials/tabs/overview.html -->
 

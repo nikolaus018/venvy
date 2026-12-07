@@ -29,6 +29,7 @@
         function parseHash() {
             const h = (window.location.hash || '').replace(/^#/, '');
             if (h === '/system') return { view: 'system' };
+            if (h === '' || h === '/') return { view: 'home' };
             const m = h.match(/^\/app\/(\d+)(?:\/([a-z]+))?$/);
             if (m) return { view: 'app', id: parseInt(m[1], 10), tab: m[2] || defaultTab() };
             return null;
@@ -38,6 +39,10 @@
             const r = parseHash();
             if (!r) return false;
             if (r.view === 'system') { openSystemView(); return true; }
+            if (r.view === 'home') {
+                if (activeAppId != null || _isSystemViewActive()) goHome();
+                return true;
+            }
             if (r.view === 'app') {
                 if (!_cachedApps.some(a => a.id === r.id)) return false;
                 selectApp(r.id, { tab: r.tab, force: true });

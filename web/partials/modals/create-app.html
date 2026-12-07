@@ -3,15 +3,46 @@
         class="fixed inset-0 z-[80] modal-overlay hidden flex items-end md:items-center justify-center p-0 md:p-4">
         <div class="modal-panel-sheet md:modal-panel p-5 w-full max-w-lg shadow-lg max-h-[92vh] flex flex-col">
             <div class="flex justify-between items-center mb-5 shrink-0">
-                <h2 class="text-lg font-bold" id="create-app-modal-title" style="color:var(--text)">New Application</h2>
+                <h2 class="text-lg font-bold" id="create-app-modal-title" style="color:var(--text)">New application</h2>
                 <button data-on-click="closeModal('create-app-modal')" aria-label="Close" class="p-1.5 rounded-lg" style="color:var(--text3)"><i
                         data-feather="x" class="w-4 h-4"></i></button>
             </div>
             <form id="create-form" class="space-y-4 overflow-y-auto flex-1 pb-2" style="touch-action: pan-y;">
+                <div>
+                    <label class="block section-label mb-2">Where is the code?</label>
+                    <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Where is the code?">
+                        <button type="button" role="radio" aria-checked="true" id="create-src-git" data-on-click="setCreateSource('git')"
+                            class="create-src-btn active px-3 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center gap-2">
+                            <i data-feather="git-branch" class="w-4 h-4"></i> Git repository</button>
+                        <button type="button" role="radio" aria-checked="false" id="create-src-upload" data-on-click="setCreateSource('upload')"
+                            class="create-src-btn px-3 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center gap-2">
+                            <i data-feather="upload-cloud" class="w-4 h-4"></i> Upload files</button>
+                    </div>
+                </div>
+                <div id="create-git-fields" class="space-y-4">
+                    <div>
+                        <label for="create-git-url" class="block section-label mb-2">Repository</label>
+                        <input type="text" id="create-git-url" autocomplete="off" spellcheck="false"
+                            class="inp w-full px-4 py-3 text-sm mono" placeholder="https://github.com/you/app.git">
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label for="create-git-branch" class="block section-label mb-2">Branch</label>
+                            <input type="text" id="create-git-branch" autocomplete="off" spellcheck="false"
+                                class="inp w-full px-4 py-3 text-sm mono" placeholder="main">
+                        </div>
+                        <div>
+                            <label for="create-git-token" class="block section-label mb-2">Access token <span class="font-normal normal-case" style="color:var(--text3)">(private repos)</span></label>
+                            <input type="password" id="create-git-token" autocomplete="off"
+                                class="inp w-full px-4 py-3 text-sm mono" placeholder="optional">
+                        </div>
+                    </div>
+                    <p class="text-xs" style="color:var(--text3)">For an SSH address (git@…), Venvy makes a deploy key to add to the repository; deploy once it is added.</p>
+                </div>
                 <div class="grid grid-cols-2 gap-4">
                     <div class="col-span-2">
                         <label class="block section-label mb-2">App Name</label>
-                        <input type="text" name="name" required class="inp w-full px-4 py-3 text-sm">
+                        <input type="text" name="name" id="create-app-name" required class="inp w-full px-4 py-3 text-sm" placeholder="my-app">
                     </div>
                     <div class="col-span-2">
                         <label class="block section-label mb-2">Runtime</label>
@@ -32,7 +63,7 @@
                     <input type="text" name="entrypoint" class="inp w-full px-4 py-3 text-sm mono"
                         placeholder="main.py">
                 </div>
-                <div id="create-app-dropzone" class="relative group mt-1">
+                <div id="create-app-dropzone" class="hidden relative group mt-1">
                     <label class="block section-label mb-2">Source Files or Folders <span
                             class="font-normal normal-case" style="color:var(--text3)">(drag & drop here, or click to
                             browse)</span></label>
@@ -49,6 +80,14 @@
                         </div>
                     </div>
                 </div>
+                <label class="flex items-start gap-2.5 text-sm cursor-pointer" style="color:var(--text2)">
+                    <input type="checkbox" id="create-keep-running" checked class="w-4 h-4 mt-0.5">
+                    <span>Keep it running <span class="block text-xs" style="color:var(--text3)">Restart it after a crash, and start it when the server boots. Changeable under Health.</span></span>
+                </label>
+                <label class="flex items-center gap-2.5 text-sm cursor-pointer" style="color:var(--text2)">
+                    <input type="checkbox" id="create-start" checked class="w-4 h-4">
+                    <span id="create-start-label">Deploy and start it right away</span>
+                </label>
                 <div class="flex gap-3 pt-2">
                     <button type="button" data-on-click="closeModal('create-app-modal')"
                         class="btn-ghost flex-1 py-3 text-sm font-semibold rounded-xl">Cancel</button>

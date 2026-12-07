@@ -194,8 +194,8 @@ otherwise on the first start (or with "Install from manifest" in the Packages ta
     <td><img src="docs/screenshots/jobs.png" alt="Scheduled jobs of an app"><br><sub>Scheduled jobs</sub></td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/home.png" alt="Home: every application with its status, address and usage"><br><sub>Every app at a glance</sub></td>
     <td><img src="docs/screenshots/system.png" alt="System view in sections: overview, backups, alerts, network, platform, integrations, access"><br><sub>System, in sections</sub></td>
-    <td></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/palette.png" alt="Command palette"><br><sub>Command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>)</sub></td>

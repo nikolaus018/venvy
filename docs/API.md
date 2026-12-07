@@ -259,6 +259,9 @@ Authenticated (any role). Returns every app on the instance as an array of the *
 | `restart_policy` | string | `never` \| `on-failure` \| `always` |
 | `files` | file[] | optional app source files (50 MB each). The web UI sends none here and uploads them afterwards via `POST /files/upload/chunk` |
 | `requirements` | file | optional `requirements.txt` / `Cargo.toml`. For the other runtimes, a manifest (`package.json`, `go.mod`, `Gemfile`, `composer.json`) uploaded among `files` is installed while the app is `installing`; one that arrives later is installed on the first start |
+| `git_url` | string | optional repository (`https://…`, `ssh://…` or `user@host:path`), checked before anything is created (`400` if refused). The app's first deploy (`POST /apps/{id}/deploy`, with `{"start": true}` to start it too) fetches the code; for an ssh repository, make a deploy key first (`POST /apps/{id}/git/key`) |
+| `git_branch` | string | default `main` |
+| `git_token` | string | optional access token for a private `https://` repository; stored encrypted |
 
 Creates the app's directory and DB record right away (status `installing`), then builds the virtual environment and installs `requirements.txt` in a **background job** (§4.4a; 10-minute pip timeout). Response: `{ "job_id", "app_id", "skipped_files": [{ path, reason }] }`. The job's `result` is the full **App object** (§6.1) with status `stopped`. If the job fails, the app, its directory and (with per-app users) its OS user are removed again. Starting or deleting an app while it is `installing` answers `409`.
 

@@ -49,6 +49,46 @@
                 row('Runs', `<span>${H(runtime)}${app.entrypoint ? ' · <span class="mono">' + H(app.entrypoint) + '</span>' : ''}</span><button type="button" class="underline" style="color:var(--text3)" data-on-click="switchTab('deploy')">Build and run</button>`),
             ].join('');
             _fillOverviewHosts(app);
+            _renderNextSteps(app);
+        }
+
+        // While an app is new: the steps left before it is up and reachable.
+        const _ovHasFiles = {};
+        function _renderNextSteps(app) {
+            const el = $id('ov-next');
+            if (!el) return;
+            const viewer = currentUser?.role === 'viewer';
+            let hasCode = !!(app.git_configured || app.last_deploy_status || app.last_start_time);
+            if (!hasCode && !viewer) {
+                // Uploaded files count too: ask the file tree once per app.
+                const seen = _ovHasFiles[app.id];
+                if (!seen || (!seen.has && Date.now() - seen.at > 10000)) {
+                    _ovHasFiles[app.id] = { has: seen?.has || false, at: Date.now() };
+                    apiJson('GET', `/apps/${app.id}/files/tree`).then(r => {
+                        const has = r.ok && Array.isArray(r.data) && r.data.length > 0;
+                        _ovHasFiles[app.id] = { has, at: Date.now() };
+                        if (has && activeAppId === app.id && activeApp) _renderNextSteps(activeApp);
+                    });
+                }
+                hasCode = !!_ovHasFiles[app.id]?.has;
+            }
+            const steps = [];
+            if (!hasCode) steps.push(['Add the code', 'Connect a Git repository, or upload the files.',
+                `<button type="button" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold" data-on-click="switchTab('deploy')">Connect a repository</button>
+                 <button type="button" class="btn-ghost px-3 py-1.5 rounded-lg text-xs font-semibold" data-on-click="switchTab('files')">Upload files</button>`]);
+            if (!app.last_start_time && app.status !== 'running') steps.push(['Start it', 'Venvy runs it, and restarts it if you set a restart policy (Health).',
+                `<button type="button" class="${hasCode ? 'btn-primary' : 'btn-ghost'} px-3 py-1.5 rounded-lg text-xs font-semibold" data-on-click="controlApp('start')">Start</button>`]);
+            if (!app.domain && !app.external_url) steps.push(['Put it online', 'Give it a hostname: a domain, a Cloudflare tunnel, or its port on the network.',
+                `<button type="button" class="btn-ghost px-3 py-1.5 rounded-lg text-xs font-semibold" data-on-click="switchTab('network')">Add a hostname</button>`]);
+            // Only for a new app: once it has been started, the hostname step alone is no to-do list.
+            const show = !viewer && steps.length && (!hasCode || !app.last_start_time);
+            el.classList.toggle('hidden', !show);
+            if (!show) { el.innerHTML = ''; return; }
+            el.innerHTML = `<h3 class="text-sm font-semibold mb-3" style="color:var(--text)">Next steps</h3>
+                <ol class="space-y-3">${steps.map(([t, d, b], i) => `<li class="flex gap-3 items-start">
+                    <span class="home-step">${i + 1}</span>
+                    <div class="flex-1 min-w-0"><p class="text-sm font-medium" style="color:var(--text)">${t}</p>
+                        <p class="text-xs mt-0.5 mb-2" style="color:var(--text3)">${d}</p><div class="flex gap-2 flex-wrap">${b}</div></div></li>`).join('')}</ol>`;
         }
 
         async function _fillOverviewHosts(app) {

@@ -103,6 +103,15 @@
                             const titleEl = document.getElementById('dash-title');
                             if (titleEl && titleEl.innerText !== app.name) titleEl.innerText = app.name;
                             if (typeof followDeployIfRunning === 'function') followDeployIfRunning(app);
+                            // The Overview shows status, health, addresses and the last
+                            // deploy: repaint it when one of those changes (not for the
+                            // usage numbers alone — each repaint asks for the hostnames).
+                            if (currentTab === 'overview' && (!prev || prev.status !== app.status || prev.crashed !== app.crashed
+                                || prev.port !== app.port || prev.domain !== app.domain || prev.external_url !== app.external_url
+                                || prev.local_url !== app.local_url || prev.health?.status !== app.health?.status
+                                || prev.last_deploy_at !== app.last_deploy_at || prev.last_start_time !== app.last_start_time)) {
+                                renderOverview(app);
+                            }
                             // Status badge
                             if (!prev || prev.status !== app.status) {
                                 applyStatusBadge(document.getElementById('dash-status'), appStatus(app));
@@ -124,10 +133,10 @@
                     // renderAppList already fingerprints ids/names/statuses, so it
                     // re-renders on its own when the list actually changes.
                     renderAppList(apps);
+                    renderHome(apps);
 
-                    // If a tab with the settings form is open, keep its unsaved
-                    // marker in sync with what the server now says.
-                    if (SETTINGS_TABS.has(currentTab)) checkSettingsDirty();
+                    // Keep the unsaved-changes bar in step with what the server now says.
+                    if (activeAppId != null) checkSettingsDirty();
 
                     // If we were showing STALE, repaint from the real status —
                     // just dropping the class would leave the old label behind.

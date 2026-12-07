@@ -3,9 +3,45 @@
 // directory, in the order web/index.html loads them.
         // ── Create App Modal Logic ────────────────────────────────────────────────
         let _createAppDroppedFiles = [];
+        // Where the new app's code comes from: a Git repository (cloned by the
+        // first deploy) or files uploaded from this computer.
+        let _createSource = 'git';
+        function setCreateSource(src) {
+            _createSource = src === 'upload' ? 'upload' : 'git';
+            const git = _createSource === 'git';
+            document.getElementById('create-git-fields').classList.toggle('hidden', !git);
+            document.getElementById('create-app-dropzone').classList.toggle('hidden', git);
+            for (const [id, on] of [['create-src-git', git], ['create-src-upload', !git]]) {
+                const b = document.getElementById(id);
+                b.classList.toggle('active', on);
+                b.setAttribute('aria-checked', on ? 'true' : 'false');
+            }
+            document.getElementById('create-start-label').textContent = git
+                ? 'Deploy and start it right away' : 'Start it right away';
+        }
+
+        function openCreateApp(source) {
+            setCreateSource(source || _createSource);
+            openModal('create-app-modal');
+        }
+
+        // The repository's name is a good default for the app's.
+        document.getElementById('create-git-url').addEventListener('input', e => {
+            const nameInp = document.getElementById('create-app-name');
+            if (nameInp.dataset.touched) return;
+            const m = e.target.value.trim().match(/([^/:]+?)(?:\.git)?\/?$/);
+            nameInp.value = m ? m[1] : '';
+        });
+        document.getElementById('create-app-name').addEventListener('input', e => {
+            e.target.dataset.touched = e.target.value ? '1' : '';
+        });
 
         document.getElementById('create-form').addEventListener('reset', () => {
             _createAppDroppedFiles = [];
+            ['create-git-url', 'create-git-branch', 'create-git-token'].forEach(id => { document.getElementById(id).value = ''; });
+            document.getElementById('create-app-name').dataset.touched = '';
+            document.getElementById('create-start').checked = true;
+            document.getElementById('create-keep-running').checked = true;
             document.getElementById('create-app-files-text').innerHTML = `Drop files/folders here<br><span class="text-xs" style="color:var(--text3)">or click to browse</span>`;
             setTimeout(() => onRuntimeChange('create'), 0);   // after the form has really reset
         });
@@ -57,9 +93,19 @@
             e.preventDefault();
             const btn = e.target.querySelector('button[type="submit"]');
             const originalText = btn.innerText;
+            const fromGit = _createSource === 'git';
+            const gitUrl = document.getElementById('create-git-url').value.trim();
+            const gitBranch = document.getElementById('create-git-branch').value.trim() || 'main';
+            const gitToken = document.getElementById('create-git-token').value.trim();
+            const startNow = document.getElementById('create-start').checked;
+            if (fromGit && !gitUrl) {
+                showToast('Enter the address of the repository.', 'warn');
+                document.getElementById('create-git-url').focus();
+                return;
+            }
 
             // Show staged progress — venv creation + pip install can take 30-120s
-            const stages = ['Creating…', 'Setting up venv…', 'Installing deps…', 'Almost done…'];
+            const stages = ['Creating…', 'Setting up the environment…', 'Installing dependencies…', 'Almost done…'];
             let stageIdx = 0;
             btn.innerText = stages[0]; btn.disabled = true;
             const stageTimer = setInterval(() => {
@@ -67,16 +113,29 @@
                 btn.innerText = stages[stageIdx];
             }, 8000);
 
+            let newApp = null;
             try {
                 const fd = new FormData(e.target);
                 fd.delete('files');
+                if (document.getElementById('create-keep-running').checked) {
+                    fd.set('restart_policy', 'on-failure');
+                    fd.set('start_on_boot', 'true');
+                }
+                if (fromGit) {
+                    fd.set('git_url', gitUrl);
+                    fd.set('git_branch', gitBranch);
+                    if (gitToken) fd.set('git_token', gitToken);
+                }
 
                 // Files are uploaded in chunks after the app exists (see below),
                 // not inside this request.
-                let uploadItems = _createAppDroppedFiles;
-                if (!uploadItems.length) {
-                    const fileInput = e.target.querySelector('input[name="files"]');
-                    uploadItems = Array.from(fileInput?.files || [], f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+                let uploadItems = [];
+                if (!fromGit) {
+                    uploadItems = _createAppDroppedFiles;
+                    if (!uploadItems.length) {
+                        const fileInput = e.target.querySelector('input[name="files"]');
+                        uploadItems = Array.from(fileInput?.files || [], f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+                    }
                 }
 
                 // Increase fetch timeout for app creation since it involves venv/pip
@@ -89,21 +148,34 @@
                 });
                 clearTimeout(timeoutId);
                 // venv + pip run as a server-side job; wait for it here.
-                const newApp = await waitForJob(res);
+                newApp = await waitForJob(res);
                 clearInterval(stageTimer);
-                if (uploadItems.length && newApp?.id) {
+                let note = '';
+                if (fromGit && newApp?.id) {
+                    if (/^(ssh:\/\/|[^\/@:]+@)/.test(gitUrl)) {
+                        // An ssh repository needs this app's deploy key before anything can be fetched.
+                        const k = await apiJson('POST', `/apps/${newApp.id}/git/key`);
+                        note = k.ok ? 'App created. Add its deploy key (Deploy → Source) to the repository, then deploy.'
+                            : `App created, but no deploy key was made: ${k.error}`;
+                    } else if (startNow) {
+                        const d = await apiJson('POST', `/apps/${newApp.id}/deploy`, { start: true });
+                        if (!d.ok) note = `App created, but the first deploy did not start: ${d.error}`;
+                    }
+                } else if (uploadItems.length && newApp?.id) {
                     btn.innerText = 'Uploading files…';
-                    clearInterval(stageTimer);
                     const up = await uploadFilesChunked(newApp.id, '', uploadItems, `Uploading ${uploadItems.length} file${uploadItems.length === 1 ? '' : 's'} to ${newApp.name}`);
                     if (up.failed.length || up.cancelled) {
                         reportUploadResult(up);
-                        showToast('App created, but not all files were uploaded — retry them from the Files tab.', 'warn', 8000);
-                    } else {
-                        showToast(`App created with ${up.uploaded} file${up.uploaded === 1 ? '' : 's'}!`, 'success');
+                        note = 'App created, but not all files were uploaded — retry them from Code → Files.';
+                    } else if (startNow) {
+                        const c = await apiJson('POST', `/apps/${newApp.id}/control?action=start`);
+                        if (!c.ok) note = `App created, but it did not start: ${c.error}`;
                     }
-                } else {
-                    showToast('App created!', 'success');
                 }
+                if (note) showToast(note, 'warn', 9000);
+                else if (fromGit && startNow) showToast(`${newApp.name} created — the first deploy is running.`, 'success');
+                else if (!fromGit && startNow && uploadItems.length) showToast(`${newApp.name} created and starting.`, 'success');
+                else showToast(`${newApp?.name || 'App'} created.`, 'success');
                 _createAppDroppedFiles = [];
                 // Reset form before closing so it's clean next time
                 e.target.reset();
@@ -115,7 +187,10 @@
                     _cachedApps = [..._cachedApps.filter(a => a.id !== newApp.id), newApp];
                     _lastAppListHash = ''; // force re-render
                     renderAppList(_cachedApps);
-                    selectApp(newApp.id);
+                    // Straight to where the next step is: the deploy's log, the
+                    // files to add, or the overview of an app that is starting.
+                    const tab = fromGit ? 'deploy' : (uploadItems.length ? 'overview' : 'files');
+                    selectApp(newApp.id, { tab, force: true });
                 }
                 // Background refresh to ensure data is authoritative
                 loadApps();

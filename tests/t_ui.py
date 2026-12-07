@@ -1,7 +1,8 @@
 """Browser pass over the UI (Playwright + installed Chrome): every view and
 tab is opened, the main flows are exercised, and any uncaught script error
 fails the run. usage: t_ui.py <repo>"""
-import sys
+import subprocess, sys, tempfile
+from pathlib import Path
 from playwright.sync_api import sync_playwright
 from harness import admin, make_app, server
 
@@ -11,7 +12,13 @@ def check(name, cond, extra=""):
     print(("  ok   " if cond else "  FAIL ") + name, extra if not cond else "")
     if not cond: fails.append(name)
 
-with server(repo, 55010) as (base, data, srv):
+src = Path(tempfile.mkdtemp(prefix="venvy-ui-git-"))
+(src / "main.py").write_text("import time\nprint('GIT-APP-UP', flush=True)\nwhile True: time.sleep(1)\n")
+_git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main"]
+for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "first"]):
+    subprocess.run(_git + args, cwd=src, check=True)
+
+with server(repo, 55010, env={"VENVY_ALLOW_LOCAL_GIT": "1"}) as (base, data, srv):
     cl = admin(base)
     a = make_app(cl, name="Alpha", code="import time\nprint('ALPHA-LOG-LINE', flush=True)\nwhile True: time.sleep(0.5)\n")
     b = make_app(cl, name="Beta", code="print('beta')\n")
@@ -33,6 +40,10 @@ with server(repo, 55010) as (base, data, srv):
         pg.fill("#password", "hunter2hunter2"); pg.click("#login-submit-btn"); pg.wait_for_timeout(2000)
         check("login", pg.is_visible("#app-shell") and pg.inner_text("#current-user") == "admin")
         check("app list rendered", pg.locator("#app-list .app-row").count() == 2)
+        check("after sign-in, Home lists every app", pg.is_visible("#empty-state") and pg.locator("#home-grid .home-card").count() == 2
+              and "2 applications" in pg.inner_text("#home-summary"), pg.inner_text("#home-summary"))
+        check("Home offers Start for a stopped app and Restart for a running one",
+              "Restart" in pg.inner_text(f"#home-grid .home-card[data-app-id='{a}']") and "Start" in pg.inner_text(f"#home-grid .home-card[data-app-id='{b}']"))
         check("styles applied", pg.evaluate("getComputedStyle(document.body).backgroundColor") not in ("rgba(0, 0, 0, 0)", "rgb(255, 255, 255)")
               and pg.evaluate("getComputedStyle(document.querySelector('.modal-overlay')).position") == "fixed")
         check("theme attribute set before boot", pg.evaluate("document.documentElement.getAttribute('data-theme')") in ("dark", "light"))
@@ -40,6 +51,8 @@ with server(repo, 55010) as (base, data, srv):
 
         pg.click(f"#app-list .app-row[data-app-id='{a}']"); pg.wait_for_timeout(1500)
         check("dashboard", pg.inner_text("#dash-title") == "Alpha" and "RUNNING" in pg.inner_text("#dash-status").upper())
+        check("the header shows what applies: Restart and Stop, not Start", pg.is_visible("#btn-restart") and pg.is_visible("#btn-stop")
+              and not pg.is_visible("#btn-start") and "Restart" in pg.inner_text("#btn-restart"))
         check("an app opens on its Overview", pg.is_visible("#tab-overview") and "status" in pg.inner_text("#ov-summary").lower()
               and "python" in pg.inner_text("#ov-summary").lower(), pg.inner_text("#ov-summary")[:200])
         check("the tab bar has one tab per question", [b.inner_text() for b in pg.locator("[role=tablist][aria-label='Application sections'] .tab-btn").all()]
@@ -78,12 +91,18 @@ with server(repo, 55010) as (base, data, srv):
         check("packages listed", pg.locator("#pkg-list tr").count() >= 1 and "pip" in pg.inner_text("#pkg-list").lower())
 
         pg.click("#tabbtn-overview"); pg.wait_for_timeout(1500)
-        check("settings populated", pg.input_value("#setting-name") == "Alpha" and pg.input_value("#setting-entrypoint") == "main.py")
+        check("settings populated", pg.inner_text("#dash-title") == "Alpha" and pg.input_value("#setting-entrypoint") == "main.py")
+        check("no unsaved-changes bar while nothing changed", not pg.is_visible("#settings-save-bar"))
         pg.click("#tabbtn-health"); pg.wait_for_timeout(600)
         pg.select_option("#setting-policy", "always"); pg.wait_for_timeout(300)
         check("settings dirty", pg.evaluate("isSettingsDirty()"))
-        check("unsaved settings show on the tabs that have some", pg.locator("#tabbtn-health .settings-dirty-dot").count() == 1
-              and pg.locator("#tabbtn-logs .settings-dirty-dot").count() == 0)
+        check("unsaved settings show on the tab that has them, and only there", pg.locator("#tabbtn-health .settings-dirty-dot").count() == 1
+              and pg.locator("#tabbtn-logs .settings-dirty-dot").count() == 0 and pg.locator("#tabbtn-network .settings-dirty-dot").count() == 0)
+        check("the bar says where the changes are", pg.is_visible("#settings-save-bar") and "Health" in pg.inner_text("#save-bar-where"), pg.inner_text("#save-bar-where"))
+        pg.click("#settings-discard-btn"); pg.wait_for_timeout(300)
+        check("Discard puts the saved values back", not pg.evaluate("isSettingsDirty()") and pg.input_value("#setting-policy") != "always"
+              and not pg.is_visible("#settings-save-bar"))
+        pg.select_option("#setting-policy", "always"); pg.wait_for_timeout(300)
         pg.click("#tabbtn-config"); pg.wait_for_timeout(600)
         pg.click("text=Add variable"); pg.fill("#env-rows .env-key", "UI_VAR"); pg.fill("#env-rows .env-val", "1")
         check("env row marks settings dirty", pg.evaluate("isSettingsDirty()"))
@@ -132,7 +151,7 @@ with server(repo, 55010) as (base, data, srv):
         check("the build command is in one place only (Build and run)", pg.locator("#git-build").count() == 0 and pg.locator("#f-build_command").count() == 1)
         pg.fill("#f-build_command", "echo built > built.txt"); pg.wait_for_timeout(200)
         check("a field moved into Build and run marks the settings dirty", pg.evaluate("isSettingsDirty()"))
-        pg.click("#build-run-card .settings-card-save"); pg.wait_for_timeout(1200)
+        pg.click("#settings-save-btn"); pg.wait_for_timeout(1200)
         check("build command saved from Deploy → Build and run", cl.req("GET", f"/api/apps/{a}/deploy").json()["git"]["build_command"] == "echo built > built.txt"
               and not pg.evaluate("isSettingsDirty()"))
         pg.click("#dep-btn"); pg.wait_for_timeout(14000)
@@ -166,9 +185,15 @@ with server(repo, 55010) as (base, data, srv):
         check("the domain is the first row of Hostnames", "ui.example.test" in pg.inner_text("#hostnames-list") and "main domain" in pg.inner_text("#hostnames-list").lower(),
               pg.inner_text("#hostnames-list") + " | server: " + str(cl.status(a).get("domain")) + " | dirty: " + str(pg.evaluate("isSettingsDirty()")) + " | toast: " + pg.inner_text("#toast-container"))
         pg.click("#btn-app-menu"); pg.wait_for_timeout(200)
-        check("the ⋯ menu has Duplicate and Delete", pg.is_visible("#app-menu") and "Duplicate" in pg.inner_text("#app-menu") and "Delete" in pg.inner_text("#app-menu"))
+        check("the ⋯ menu has Rename, Duplicate and Delete", pg.is_visible("#app-menu") and all(w in pg.inner_text("#app-menu") for w in ("Rename", "Duplicate", "Delete")))
         pg.keyboard.press("Escape"); pg.wait_for_timeout(200)
         check("Escape closes it", not pg.is_visible("#app-menu"))
+        pg.click("#btn-app-menu"); pg.wait_for_timeout(200); pg.click("#app-menu >> text=Rename"); pg.wait_for_timeout(300)
+        check("Rename asks for the name, filled in", pg.is_visible("#confirm-modal-input") and pg.input_value("#confirm-modal-input") == "Alpha")
+        pg.fill("#confirm-modal-input", "Alpha Two"); pg.keyboard.press("Enter"); pg.wait_for_timeout(1000)
+        check("Rename saves the name alone", cl.status(a)["name"] == "Alpha Two" and pg.inner_text("#dash-title") == "Alpha Two"
+              and "Alpha Two" in pg.inner_text("#app-list"))
+        cl.req("PUT", f"/api/apps/{a}", json={"name": "Alpha"}); pg.wait_for_timeout(1500)
         pg.evaluate("switchTab('settings')"); pg.wait_for_timeout(300)
         check("an old link to Settings lands on the Overview", pg.is_visible("#tab-overview"))
         st = cl.status(a)
@@ -202,6 +227,22 @@ with server(repo, 55010) as (base, data, srv):
         check("theme toggles", t1 != t2)
         pg.reload(); pg.wait_for_timeout(2500)
         check("deep link survives reload", pg.inner_text("#dash-title") == "Alpha")
+        pg.click("#home-nav-btn"); pg.wait_for_timeout(800)
+        check("All applications goes back to Home", pg.is_visible("#empty-state") and not pg.is_visible("#dashboard")
+              and pg.locator("#app-list .app-row.active").count() == 0 and "#/app/" not in pg.url)
+        pg.click("#home-new-btn"); pg.wait_for_timeout(400)
+        check("New application starts with a Git repository", pg.is_visible("#create-git-url") and not pg.is_visible("#create-app-drop-area"))
+        pg.fill("#create-git-url", str(src)); pg.wait_for_timeout(100)
+        check("the repository names the app", pg.input_value("#create-app-name") == src.name, pg.input_value("#create-app-name"))
+        pg.fill("#create-app-name", "Gamma"); pg.fill("#create-form input[name=entrypoint]", "main.py")
+        pg.click("#create-form button[type=submit]"); pg.wait_for_timeout(15000)
+        gamma = next((x for x in cl.req("GET", "/api/apps").json() if x["name"] == "Gamma"), None)
+        check("an app made from a repository is deployed and started", gamma is not None and gamma["git_configured"]
+              and gamma["status"] == "running" and gamma["last_deploy_status"] == "ok", str(gamma)[:300])
+        check("…and kept running: restarted after a crash, started at boot", gamma is not None and gamma["restart_policy"] == "on-failure"
+              and gamma["start_on_boot"] is True, str(gamma)[:300])
+        check("…and its Deploy tab shows that deploy", pg.inner_text("#dash-title") == "Gamma" and pg.is_visible("#tab-deploy")
+              and "Finished: ok" in pg.inner_text("#dep-log"), pg.inner_text("#dep-log")[-300:])
         check("service worker registered", pg.evaluate("navigator.serviceWorker.getRegistrations().then(r => r.length)") == 1)
         pg.evaluate("logout()"); pg.wait_for_timeout(2000)
         check("logout", pg.is_visible("#auth-screen"))
@@ -238,8 +279,8 @@ with server(repo, 55010) as (base, data, srv):
         vp.goto(base + "/"); vp.wait_for_timeout(1500)
         vp.fill("#username", "uiviewer"); vp.fill("#password", "viewer12345"); vp.click("#login-submit-btn"); vp.wait_for_timeout(2000)
         vp.click(f"#app-list .app-row[data-app-id='{a}']"); vp.wait_for_timeout(1500)
-        check("viewer: settings fields in Overview and Health are read-only",
-              vp.is_disabled("#setting-name") and vp.is_disabled("#setting-health-path") and vp.is_disabled("#setting-policy"))
+        check("viewer: settings fields in Network and Health are read-only",
+              vp.is_disabled("#setting-port") and vp.is_disabled("#setting-health-path") and vp.is_disabled("#setting-policy"))
         check("viewer: the usage range still works", not vp.is_disabled("#usage-range"))
         vp.close()
         br.close()

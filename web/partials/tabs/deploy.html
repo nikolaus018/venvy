@@ -26,27 +26,6 @@
                                     style="background:var(--surface2);border:1px solid var(--border2);color:var(--text2);max-height:18rem"></pre>
                             </div>
 
-                            <!-- Releases -->
-                            <div class="card overflow-hidden">
-                                <div class="px-5 py-4 flex flex-wrap items-center gap-3" style="border-bottom:1px solid var(--border)">
-                                    <div class="flex-1 min-w-[12rem]">
-                                        <h3 class="text-sm font-semibold flex items-center gap-2" style="color:var(--text)"><i data-feather="clock" class="w-4 h-4"></i> Releases</h3>
-                                        <p class="text-xs mt-0.5" style="color:var(--text3)" id="rel-help">Versions you can go back to.</p>
-                                    </div>
-                                    <label class="flex items-center gap-2 text-xs shrink-0" style="color:var(--text2)" data-requires-operator>
-                                        Keep last
-                                        <select id="rel-keep" class="inp px-2 py-1 text-xs" data-on-change="setKeepReleases(this.value)">
-                                            <option>3</option><option>5</option><option>10</option><option>20</option><option>50</option>
-                                        </select>
-                                    </label>
-                                    <button data-on-click="snapshotNow()" data-requires-operator class="btn-ghost px-3 py-1.5 text-xs shrink-0">Snapshot now</button>
-                                </div>
-                                <div id="rel-list" class="divide-y" style="border-color:var(--border)">
-                                    <p class="px-5 py-6 text-xs text-center" style="color:var(--text3)">No releases yet.</p>
-                                </div>
-                                <p class="px-5 py-2.5 text-[11px]" style="color:var(--text3);border-top:1px solid var(--border)">Older releases are deleted automatically once more than this many are kept.</p>
-                            </div>
-
                             <!-- Repository -->
                             <div class="card p-5 space-y-4">
                                 <h3 class="text-sm font-semibold flex items-center gap-2" style="color:var(--text)">
@@ -72,9 +51,8 @@
                                     </div>
                                     <p class="text-xs mt-1" style="color:var(--text3)">Stored encrypted and never shown again. It is only sent to the repository's own host.</p>
                                 </div>
-                                <p class="text-xs" style="color:var(--text3)">The build command and the other build steps are in <button type="button" data-on-click="scrollToCard('build-run-card')" class="underline">Build and run</button>, below.</p>
-                                <div class="flex items-center justify-end">
-                                    <button id="git-save-btn" data-on-click="saveGit()" data-requires-operator class="btn-primary px-5 py-2 text-xs font-bold">Save</button>
+                                                                <div class="flex items-center justify-end">
+                                    <button id="git-save-btn" data-on-click="saveGit()" data-requires-operator class="btn-primary px-5 py-2 text-xs font-bold">Save repository</button>
                                 </div>
 
                                 <!-- Deploy key (ssh repositories) -->
@@ -89,6 +67,39 @@
                                 </div>
                             </div>
 
+                            <!-- Build and run -->
+                            <div class="card p-5 space-y-4" id="build-run-card">
+                                <h3 class="text-sm font-semibold flex items-center gap-2" style="color:var(--text)">
+                                    <i data-feather="play-circle" class="w-4 h-4"></i> Build and run
+                                </h3>
+                                <p class="text-xs" style="color:var(--text3)">How the app is started, and the commands a deploy runs. Changes are saved with the bar at the bottom.</p>
+                                <div class="grid grid-cols-1 gap-4">
+                                    <div>
+                                        <label class="block section-label mb-2" for="setting-runtime">Runtime</label>
+                                        <select id="setting-runtime" class="inp w-full px-3.5 py-2.5 text-sm"
+                                            data-on-change="onRuntimeChange('settings')">
+                                            <option value="python">Python 3 (Venv)</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label id="setting-entrypoint-label" class="block section-label mb-2">Entrypoint File</label>
+                                        <input type="text" id="setting-entrypoint" class="inp w-full px-3.5 py-2.5 mono text-sm"
+                                            placeholder="main.py">
+                                        <p id="setting-entrypoint-help" class="text-xs mt-1.5" style="color:var(--text3)"></p>
+                                    </div>
+                                </div>
+                                <div id="pyenv-card" class="hidden space-y-2 pt-1">
+                                    <p class="text-xs" style="color:var(--text3)">Builds the virtualenv again — with another Python version if you pick one — and reinstalls requirements.txt. The app has to be stopped.</p>
+                                    <div class="flex gap-2 items-end">
+                                        <div class="flex-1">
+                                            <label class="block section-label mb-1.5" for="setting-pyver">Python</label>
+                                            <select id="setting-pyver" class="inp w-full px-3.5 py-2.5 text-sm"></select>
+                                        </div>
+                                        <button data-on-click="rebuildVenv()" data-requires-operator id="pyenv-btn" class="btn-secondary px-4 py-2.5 text-sm shrink-0">Rebuild</button>
+                                    </div>
+                                </div>
+                                <div id="run-extra-mount" class="grid grid-cols-1 gap-3"></div>
+                            </div>
                             <!-- Webhook -->
                             <div class="card p-5 space-y-3" data-requires-operator>
                                 <div class="flex items-center justify-between gap-3">
@@ -120,40 +131,27 @@
                                 </div>
                             </div>
 
-                            <div class="card p-5 space-y-4" id="build-run-card">
-                                <h3 class="text-sm font-semibold flex items-center gap-2" style="color:var(--text)">
-                                    <i data-feather="play-circle" class="w-4 h-4"></i> Build and run
-                                </h3>
-                                <p class="text-xs" style="color:var(--text3)">What runs and how it is built. The build command runs after the runtime's own build, on every deploy.</p>
-                                <div class="grid grid-cols-1 gap-4">
-                                    <div>
-                                        <label class="block section-label mb-2">Runtime Environment</label>
-                                        <select id="setting-runtime" class="inp w-full px-3.5 py-2.5 text-sm"
-                                            data-on-change="onRuntimeChange('settings')">
-                                            <option value="python">Python 3 (Venv)</option>
+                            <!-- Releases -->
+                            <div class="card overflow-hidden">
+                                <div class="px-5 py-4 flex flex-wrap items-center gap-3" style="border-bottom:1px solid var(--border)">
+                                    <div class="flex-1 min-w-[12rem]">
+                                        <h3 class="text-sm font-semibold flex items-center gap-2" style="color:var(--text)"><i data-feather="clock" class="w-4 h-4"></i> Releases</h3>
+                                        <p class="text-xs mt-0.5" style="color:var(--text3)" id="rel-help">Versions you can go back to.</p>
+                                    </div>
+                                    <label class="flex items-center gap-2 text-xs shrink-0" style="color:var(--text2)" data-requires-operator>
+                                        Keep last
+                                        <select id="rel-keep" class="inp px-2 py-1 text-xs" data-on-change="setKeepReleases(this.value)">
+                                            <option>3</option><option>5</option><option>10</option><option>20</option><option>50</option>
                                         </select>
-                                    </div>
-                                    <div>
-                                        <label id="setting-entrypoint-label" class="block section-label mb-2">Entrypoint File</label>
-                                        <input type="text" id="setting-entrypoint" class="inp w-full px-3.5 py-2.5 mono text-sm"
-                                            placeholder="main.py">
-                                        <p id="setting-entrypoint-help" class="text-xs mt-1.5" style="color:var(--text3)"></p>
-                                    </div>
+                                    </label>
+                                    <button data-on-click="snapshotNow()" data-requires-operator class="btn-ghost px-3 py-1.5 text-xs shrink-0">Snapshot now</button>
                                 </div>
-                                <div id="pyenv-card" class="hidden space-y-2 pt-1">
-                                    <p class="text-xs" style="color:var(--text3)">Builds the virtualenv again — with another Python version if you pick one — and reinstalls requirements.txt. The app has to be stopped.</p>
-                                    <div class="flex gap-2 items-end">
-                                        <div class="flex-1">
-                                            <label class="block section-label mb-1.5" for="setting-pyver">Python</label>
-                                            <select id="setting-pyver" class="inp w-full px-3.5 py-2.5 text-sm"></select>
-                                        </div>
-                                        <button data-on-click="rebuildVenv()" data-requires-operator id="pyenv-btn" class="btn-secondary px-4 py-2.5 text-sm shrink-0">Rebuild</button>
-                                    </div>
+                                <div id="rel-list" class="divide-y" style="border-color:var(--border)">
+                                    <p class="px-5 py-6 text-xs text-center" style="color:var(--text3)">No releases yet.</p>
                                 </div>
-                                <div id="run-extra-mount" class="grid grid-cols-1 gap-3"></div>
-                                <div class="flex justify-end pt-1"><button data-on-click="saveSettings()" data-requires-operator
-                                        class="btn-primary px-4 py-2 text-xs font-bold settings-card-save">Save</button></div>
+                                <p class="px-5 py-2.5 text-[11px]" style="color:var(--text3);border-top:1px solid var(--border)">Older releases are deleted automatically once more than this many are kept.</p>
                             </div>
+
                             <div id="deploy-hosting-root" class="space-y-5"></div>
                         </div>
                     </div>

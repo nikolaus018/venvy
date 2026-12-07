@@ -5,18 +5,8 @@
                             <div class="card p-5 space-y-4" id="ov-card">
                                 <div id="ov-summary" class="space-y-3"><p class="text-xs" style="color:var(--text3)">Loading…</p></div>
                             </div>
-                            <div class="card p-5 space-y-4">
-                                <h3 class="text-sm font-semibold flex items-center gap-2" style="color:var(--text)">
-                                    <i data-feather="box" class="w-4 h-4"></i> App
-                                </h3>
-                                <div >
-                                    <label class="block section-label mb-2">App Name</label>
-                                    <input type="text" id="setting-name"
-                                        class="inp w-full px-3.5 py-2.5 text-sm" placeholder="My App">
-                                </div>
-                                <div class="flex justify-end pt-1"><button data-on-click="saveSettings()" data-requires-operator
-                                        class="btn-primary px-4 py-2 text-xs font-bold settings-card-save">Save</button></div>
-                            </div>
+                            <!-- What to do next, while the app is new (filled by renderOverview) -->
+                            <div id="ov-next" class="hidden card p-5"></div>
                             <!-- Usage history -->
                             <div class="card p-5">
                                 <div class="flex items-center justify-between gap-3 mb-4">

@@ -20,7 +20,7 @@ from sqlmodel import delete as sql_delete, select, Session
 
 from venvy import deploy, monitor, own_hosts, proxy, runtimes
 from venvy.api.cloudflare import _check_publish_port
-from venvy.apps import _app_safe, _clean_app_name, sanitize_slug
+from venvy.apps import _app_safe, _clean_app_name, _redact_git_url, sanitize_slug
 from venvy.audit import audit_log
 from venvy.auth import (
     check_ip_allowlist, get_current_user, has_app_access, rate_limit_mutations, require_app_access,
@@ -422,12 +422,17 @@ async def upload_app(
     start_command: str = Form(""),
     root_dir: str = Form(""),
     runtime_version: str = Form(""),
+    git_url: str = Form(""),
+    git_branch: str = Form(""),
+    git_token: str = Form(""),
     session: Session = Depends(get_session),
     user: User = Depends(require_operator),
     _rl: None = Depends(rate_limit_mutations),
 ):
     """Create an app. runtime "auto" picks one from the uploaded files (venvy.toml,
-    Cargo.toml, go.mod, package.json, a Dockerfile …)."""
+    Cargo.toml, go.mod, package.json, a Dockerfile …). With git_url the app's
+    code comes from that repository: its first deploy (POST /apps/{id}/deploy)
+    fetches it."""
     from venvy import appspec, toolchains
     auto = runtime == "auto"
     if not auto and runtime not in runtimes.RUNTIMES:
@@ -438,8 +443,19 @@ async def upload_app(
     try:
         root_clean = appspec.clean_rel_path(root_dir, "root folder")
         start_clean = appspec.clean_command(start_command, "start command")
+        # The repository is checked before anything is made: a refused address
+        # must not leave an app without one behind.
+        git_url_clean = deploy.clean_git_url(git_url) or None
+        git_branch_clean = deploy.clean_branch(git_branch)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    git_token = git_token.strip()
+    if git_token and (len(git_token) > 512 or any(c in git_token for c in " \t\r\n\0")):
+        raise HTTPException(400, "That does not look like an access token.")
+    if git_token and not (git_url_clean or "").startswith("https://"):
+        raise HTTPException(400, "An access token is for https:// repositories; use the deploy key for ssh.")
+    if auto and git_url_clean:
+        raise HTTPException(400, "Pick a runtime for an app made from a repository: its files are not here yet.")
     def _check_runtime(rt: str, ep: str, ver: str):
         version = None
         if rt in runtimes.ROOT_RUNTIMES and user.role != "admin":
@@ -532,12 +548,16 @@ async def upload_app(
         status="installing",
         start_command=start_clean,
         root_dir=root_clean,
+        git_url=git_url_clean,
+        git_branch=git_branch_clean,
+        git_auth=_encrypt_secret(json.dumps({"token": git_token})) if git_token else None,
     )
     session.add(new_app)
     session.commit()
     session.refresh(new_app)
     app_id = new_app.id
-    audit_log(user.username, "app_create", f"created app '{new_app.name}' (id={app_id})")
+    audit_log(user.username, "app_create", f"created app '{new_app.name}' (id={app_id})"
+              + (f" from {_redact_git_url(git_url_clean)}" if git_url_clean else ""))
     if user.role != "admin" and not user.all_apps:
         session.add(AppAccess(user_id=user.id, app_id=app_id))     # what you make, you can use
         session.commit()
@@ -715,6 +735,11 @@ async def update_app(
     # Written after the commit below: the row's changes hold SQLite's write lock
     # until then, and the audit trail writes from a connection of its own.
     _audits: List[tuple] = []
+    # Nothing is written before the commit at the end. The checks below query the
+    # database, and a query flushes what has been changed so far: SQLite's write
+    # lock was then held through the await of the port check, and every other
+    # save in Venvy waited for that scan of the host's connections.
+    session.autoflush = False
     app_row = session.get(App, app_id)
     if not app_row:
         raise HTTPException(404)

@@ -40,6 +40,8 @@
             } else {
                 document.getElementById('empty-state').classList.remove('hidden');
                 document.title = 'Venvy';
+                _lastHomeHash = '';
+                renderHome();
             }
             syncHash();
         }

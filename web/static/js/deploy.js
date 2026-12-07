@@ -85,7 +85,12 @@
             const running = st.running;
             const btn = $id('dep-btn'), startBtn = $id('dep-btn-start');
             btn.disabled = running; startBtn.disabled = running;
-            btn.textContent = running ? 'Deploying…' : 'Deploy now';
+            const gitApp = !!d.git?.url;
+            btn.textContent = running ? 'Deploying…' : (gitApp ? 'Deploy now' : 'Rebuild');
+            startBtn.textContent = gitApp ? 'Deploy & start' : 'Rebuild & start';
+            $id('dep-help').textContent = gitApp
+                ? 'Pulls the latest code from the repository, installs its dependencies, runs the build command, restarts the app and checks that it came up — and puts the previous version back if it did not.'
+                : 'No repository is connected. Connect one under Source to deploy from Git. Without one, Rebuild reinstalls the dependencies of the files already here, runs the build command and restarts the app if it is running.';
             const stopped = activeApp && !['running', 'starting'].includes(activeApp.status);
             startBtn.classList.toggle('hidden', !stopped);
             const logEl = $id('dep-log');
